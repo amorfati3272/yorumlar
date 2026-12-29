@@ -57,13 +57,14 @@ import com.example.data.network.CloudflareChallengeTask
 import com.example.data.network.CloudflareCookieStore
 import com.example.i18n.LocalAppStrings
 import kotlinx.coroutines.delay
+import org.json.JSONTokener
 
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun CloudflareChallengeSheet(
     task: CloudflareChallengeTask,
-    onCleared: (CloudflareChallengeTask) -> Unit,
+    onCleared: (task: CloudflareChallengeTask, renderedHtml: String?, finalUrl: String?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -73,18 +74,30 @@ fun CloudflareChallengeSheet(
     var hasNotifiedCleared by remember(task.targetId) { mutableStateOf(false) }
     var pageLoadedOnce by remember(task.targetId) { mutableStateOf(false) }
 
-    // Poll CookieManager & DOM to detect automatic or manual Cloudflare clearance
+    fun finishWithDomCapture(wv: WebView?) {
+        if (hasNotifiedCleared) return
+        hasNotifiedCleared = true
+        CookieManager.getInstance().flush()
+        if (wv == null) {
+            onCleared(task, null, task.challengeUrl)
+            return
+        }
+        val currentUrl = wv.url ?: task.challengeUrl
+        wv.evaluateJavascript("document.documentElement.outerHTML") { raw ->
+            val decoded = runCatching {
+                if (raw.isNullOrBlank() || raw == "null") null
+                else JSONTokener(raw).nextValue() as? String
+            }.getOrNull()
+            onCleared(task, decoded, currentUrl)
+        }
+    }
+
     LaunchedEffect(task.targetId, task.challengeUrl) {
-        delay(1200)
+        delay(1400)
         while (!hasNotifiedCleared) {
             val hasCfCookie = CloudflareCookieStore.hasClearanceCookie(task.domain)
             val wv = webViewRef
-            if (hasCfCookie && pageLoadedOnce) {
-                hasNotifiedCleared = true
-                CookieManager.getInstance().flush()
-                onCleared(task)
-                break
-            } else if (wv != null && pageLoadedOnce) {
+            if (wv != null && pageLoadedOnce) {
                 wv.evaluateJavascript(
                     "(function(){var t=document.title||'';var b=document.body?document.body.innerText.slice(0,500):'';return t+'||'+b;})();"
                 ) { raw ->
@@ -96,14 +109,12 @@ fun CloudflareChallengeSheet(
                         text.contains("challenge") ||
                         text == "\"||\"" ||
                         text == "null"
-                    if (!stillChallenge && hasCfCookie && !hasNotifiedCleared) {
-                        hasNotifiedCleared = true
-                        CookieManager.getInstance().flush()
-                        onCleared(task)
+                    if (!stillChallenge && (hasCfCookie || text.length > 120)) {
+                        finishWithDomCapture(wv)
                     }
                 }
             }
-            delay(900)
+            delay(950)
         }
     }
 
@@ -129,7 +140,6 @@ fun CloudflareChallengeSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 16.dp)
         ) {
-            // Header row matching screenshot: domain badge on left + eye toggle on right
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -166,7 +176,6 @@ fun CloudflareChallengeSheet(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Main body container: keeps WebView live underneath while toggling visibility
             Box(
                 modifier = Modifier
                     .weight(1f)

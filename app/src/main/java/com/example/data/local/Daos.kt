@@ -30,8 +30,20 @@ interface ScrapingTargetDao {
     @Query("UPDATE scraping_targets SET isEnabled = :enabled WHERE id = :id")
     suspend fun setEnabled(id: String, enabled: Boolean)
 
+    @Query("UPDATE scraping_targets SET isEnabled = :enabled WHERE id IN (:ids)")
+    suspend fun setEnabledForIds(ids: List<String>, enabled: Boolean)
+
+    @Query("UPDATE scraping_targets SET isEnabled = 0 WHERE (protectionType = 'CLOUDFLARE' OR status = 'CLOUDFLARE') AND hasValidCfCookie = 0")
+    suspend fun disableUnverifiedCloudflare()
+
+    @Query("UPDATE scraping_targets SET activeDomain = :domain, candidateDomainsCsv = :domain, status = 'UNKNOWN', hasValidCfCookie = 0 WHERE id = :id")
+    suspend fun updateDomain(id: String, domain: String)
+
     @Query("DELETE FROM scraping_targets WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM scraping_targets WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
 }
 
 @Dao
@@ -72,8 +84,29 @@ interface CommentDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(comments: List<AggregatedCommentEntity>)
 
+    @Query("SELECT * FROM aggregated_comments")
+    suspend fun getAllOnce(): List<AggregatedCommentEntity>
+
     @Query("SELECT COUNT(*) FROM aggregated_comments")
     suspend fun countAll(): Int
+
+    @Query("UPDATE aggregated_comments SET isFavorite = :isFavorite WHERE id = :id")
+    suspend fun setFavorite(id: String, isFavorite: Boolean)
+
+    @Query("UPDATE aggregated_comments SET isSeenInFeed = 1 WHERE id IN (:ids)")
+    suspend fun markSeenInFeed(ids: List<String>)
+
+    @Query("UPDATE aggregated_comments SET isSeenInFeed = 0")
+    suspend fun resetAllSeenInFeed()
+
+    @Query("UPDATE aggregated_comments SET translatedContentTr = :translatedTr WHERE id = :id")
+    suspend fun updateTranslation(id: String, translatedTr: String)
+
+    @Query("DELETE FROM aggregated_comments WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<String>)
+
+    @Query("DELETE FROM aggregated_comments")
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -89,4 +122,7 @@ interface SentimentSnapshotDao {
 
     @Query("SELECT COUNT(*) FROM sentiment_snapshots")
     suspend fun countAll(): Int
+
+    @Query("DELETE FROM sentiment_snapshots")
+    suspend fun deleteAll()
 }

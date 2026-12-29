@@ -3,6 +3,12 @@ package com.example.data.local
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
+object SourceGroups {
+    const val STREAMING = "STREAMING"
+    const val COMMUNITY = "COMMUNITY"
+    const val CUSTOM = "CUSTOM"
+}
+
 @Entity(tableName = "scraping_targets")
 data class ScrapingTargetEntity(
     @PrimaryKey val id: String,
@@ -11,6 +17,7 @@ data class ScrapingTargetEntity(
     val candidateDomainsCsv: String,
     val searchPathTemplate: String,
     val categoriesCsv: String,
+    val sourceGroup: String = SourceGroups.STREAMING, // "STREAMING", "COMMUNITY", "CUSTOM"
     val protectionType: String, // "CLOUDFLARE", "NONE"
     val status: String,         // "ACTIVE", "CLOUDFLARE", "REDIRECTED", "OFFLINE", "UNKNOWN"
     val isEnabled: Boolean = true,
@@ -49,6 +56,7 @@ data class AggregatedCommentEntity(
     val content: String,
     val sourceName: String,
     val sourceDomain: String,
+    val sourceGroup: String = SourceGroups.STREAMING,
     val commentUrl: String,
     val commentTimestamp: Long,
     val fetchedAt: Long = System.currentTimeMillis(),
@@ -56,7 +64,10 @@ data class AggregatedCommentEntity(
     val sentimentScore: Double = 0.0,
     val moodTag: String = "",
     val hasSpoiler: Boolean = false,
-    val aiSummaryNote: String = ""
+    val aiSummaryNote: String = "",
+    val isFavorite: Boolean = false,
+    val isSeenInFeed: Boolean = false,
+    val translatedContentTr: String = ""
 )
 
 @Entity(tableName = "sentiment_snapshots")

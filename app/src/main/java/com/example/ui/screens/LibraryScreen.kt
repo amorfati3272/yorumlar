@@ -18,7 +18,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -26,9 +29,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.Button
@@ -59,14 +68,29 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.data.local.AggregatedCommentEntity
 import com.example.data.local.MediaItemEntity
+import com.example.data.local.UserPreferences
+import com.example.data.network.AiringTodayItem
 import com.example.data.network.EpisodeInfo
 import com.example.i18n.LocalAppStrings
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.style.TextAlign
+import com.example.ui.components.CinemaEmptyStateCard
+import com.example.ui.components.CinemaProfileStatsView
+import com.example.ui.components.CommentCard
+import com.example.ui.components.PosterAsyncImage
+import com.example.ui.theme.SentimentNegative
+import com.example.ui.theme.SentimentNeutral
+import com.example.ui.theme.SentimentPositive
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     trackedMedia: List<MediaItemEntity>,
+    allComments: List<AggregatedCommentEntity>,
+    airingToday: List<AiringTodayItem>,
+    isRefreshingDigest: Boolean,
     searchResults: List<MediaItemEntity>,
     isSearching: Boolean,
     episodes: List<EpisodeInfo>,
@@ -74,12 +98,21 @@ fun LibraryScreen(
     onSaveMedia: (MediaItemEntity) -> Unit,
     onRemoveMedia: (String) -> Unit,
     onLoadEpisodes: (MediaItemEntity) -> Unit,
+    onOpenMedia: (MediaItemEntity) -> Unit,
+    onRefreshWeeklyDigest: () -> Unit,
     onScanCommentsForMedia: (title: String, episode: String, imdbId: String?) -> Unit,
+    preferences: UserPreferences = UserPreferences(),
+    translatingCommentIds: Set<String> = emptySet(),
+    onOpenMediaByTitle: (String) -> Unit = {},
+    onToggleFavorite: (AggregatedCommentEntity) -> Unit = {},
+    onTranslateComment: (AggregatedCommentEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
     var query by remember { mutableStateOf("") }
     var selectedMedia by remember { mutableStateOf<MediaItemEntity?>(null) }
+    var activeTab by rememberSaveable { mutableStateOf("MEDIA") }
+    val savedComments = remember(allComments) { allComments.filter { it.isFavorite } }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -102,6 +135,161 @@ fun LibraryScreen(
             )
 
             Spacer(modifier = Modifier.height(12.dp))
+
+            // Library Tab Switcher: Dizi & Filmler / Kayıtlı Yorumlar
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val isMediaTab = activeTab == "MEDIA"
+                    Surface(
+                        onClick = { activeTab = "MEDIA" },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isMediaTab) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("library_tab_media")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 6.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Movie,
+                                contentDescription = null,
+                                tint = if (isMediaTab) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "${strings.libraryTabMedia} (${trackedMedia.size})",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (isMediaTab) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    val isSavedTab = activeTab == "SAVED_COMMENTS"
+                    Surface(
+                        onClick = { activeTab = "SAVED_COMMENTS" },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSavedTab) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("library_tab_saved_comments")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 6.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (isSavedTab) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                                contentDescription = null,
+                                tint = if (isSavedTab) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "${strings.libraryTabSavedComments} (${savedComments.size})",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (isSavedTab) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    val isStatsTab = activeTab == "STATS"
+                    Surface(
+                        onClick = { activeTab = "STATS" },
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isStatsTab) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        modifier = Modifier
+                            .weight(0.85f)
+                            .height(48.dp)
+                            .testTag("library_tab_stats")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 6.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.BarChart,
+                                contentDescription = null,
+                                tint = if (isStatsTab) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = strings.libraryTabStats,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (isStatsTab) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (activeTab == "STATS") {
+                CinemaProfileStatsView(
+                    trackedMedia = trackedMedia,
+                    allComments = allComments,
+                    preferences = preferences
+                )
+            } else if (activeTab == "SAVED_COMMENTS") {
+                if (savedComments.isEmpty()) {
+                    CinemaEmptyStateCard(
+                        icon = Icons.Outlined.BookmarkBorder,
+                        title = strings.savedCommentsEmptyTitle,
+                        subtitle = strings.savedCommentsEmptyDesc,
+                        modifier = Modifier.testTag("library_saved_comments_empty")
+                    )
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("library_saved_comments_list")
+                    ) {
+                        items(savedComments, key = { it.id }) { comment ->
+                            CommentCard(
+                                comment = comment,
+                                hideMediaTitleInitially = false,
+                                isTranslating = comment.id in translatingCommentIds,
+                                onOpenMediaTitle = onOpenMediaByTitle,
+                                onToggleFavorite = onToggleFavorite,
+                                onTranslateComment = onTranslateComment
+                            )
+                        }
+                    }
+                }
+            } else {
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -159,9 +347,9 @@ fun LibraryScreen(
                                 query = ""
                                 onSearchMetadata("")
                             },
-                            onScanNow = {
+                            onOpen = {
                                 onSaveMedia(item)
-                                onScanCommentsForMedia(item.title, item.lastEpisodeLabel.orEmpty(), item.imdbId)
+                                onOpenMedia(item)
                             }
                         )
                     }
@@ -170,35 +358,11 @@ fun LibraryScreen(
             }
 
             if (trackedMedia.isEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Movie,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(44.dp)
-                        )
-                        Text(
-                            text = strings.libraryTitle,
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = strings.librarySubtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                CinemaEmptyStateCard(
+                    icon = Icons.Outlined.Movie,
+                    title = strings.libraryTitle,
+                    subtitle = strings.librarySubtitle
+                )
             } else {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 158.dp),
@@ -207,17 +371,24 @@ fun LibraryScreen(
                     contentPadding = PaddingValues(bottom = 16.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        WeeklyWatchDigestCard(
+                            trackedMedia = trackedMedia,
+                            allComments = allComments,
+                            airingToday = airingToday,
+                            isRefreshing = isRefreshingDigest,
+                            onRefresh = onRefreshWeeklyDigest
+                        )
+                    }
                     items(trackedMedia, key = { it.id }) { item ->
                         PosterMediaCard(
                             item = item,
-                            onClick = {
-                                selectedMedia = item
-                                onLoadEpisodes(item)
-                            },
+                            onClick = { onOpenMedia(item) },
                             onDelete = { onRemoveMedia(item.id) }
                         )
                     }
                 }
+            }
             }
         }
     }
@@ -358,13 +529,16 @@ fun LibraryScreen(
 private fun MetadataSearchResultRow(
     item: MediaItemEntity,
     onAdd: () -> Unit,
-    onScanNow: () -> Unit
+    onOpen: () -> Unit
 ) {
     val strings = LocalAppStrings.current
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onOpen)
     ) {
         Row(
             modifier = Modifier
@@ -408,8 +582,8 @@ private fun MetadataSearchResultRow(
                 )
             }
 
-            FilledTonalButton(onClick = onScanNow) {
-                Text(strings.viewComments)
+            FilledTonalButton(onClick = onOpen) {
+                Text(strings.openSeriesPage, maxLines = 1)
             }
             IconButton(onClick = onAdd) {
                 Icon(Icons.Outlined.Add, contentDescription = strings.addMedia)
@@ -440,23 +614,12 @@ private fun PosterMediaCard(
                     .aspectRatio(2f / 3f)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             ) {
-                if (item.posterUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = item.posterUrl,
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Outlined.Movie,
-                        contentDescription = item.title,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .align(Alignment.Center)
-                    )
-                }
+                PosterAsyncImage(
+                    url = item.posterUrl,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
 
                 // Gradient overlay at bottom
                 Box(
@@ -529,3 +692,212 @@ private fun PosterMediaCard(
         }
     }
 }
+
+@Composable
+private fun WeeklyWatchDigestCard(
+    trackedMedia: List<MediaItemEntity>,
+    allComments: List<AggregatedCommentEntity>,
+    airingToday: List<AiringTodayItem>,
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val trackedTitles = remember(trackedMedia) {
+        trackedMedia.flatMap { listOf(it.title, it.originalTitle) }
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .toSet()
+    }
+    val trackedImdbIds = remember(trackedMedia) {
+        trackedMedia.mapNotNull { it.imdbId?.lowercase() }.toSet()
+    }
+
+    val trackedAiringToday = remember(airingToday, trackedTitles, trackedImdbIds) {
+        airingToday.filter { ep ->
+            (ep.imdbId != null && ep.imdbId.lowercase() in trackedImdbIds) ||
+                ep.showTitle.trim().lowercase() in trackedTitles
+        }
+    }
+
+    val trackedComments = remember(allComments, trackedTitles) {
+        allComments.filter { c ->
+            val mt = c.mediaTitle.trim().lowercase()
+            mt in trackedTitles || trackedTitles.any { t -> mt.contains(t) || t.contains(mt) }
+        }
+    }
+
+    val posCount = trackedComments.count { it.sentimentLabel == "POSITIVE" }
+    val neuCount = trackedComments.count { it.sentimentLabel == "NEUTRAL" }
+    val negCount = trackedComments.count { it.sentimentLabel == "NEGATIVE" }
+    val totalSentiment = (posCount + neuCount + negCount).coerceAtLeast(1)
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("library_weekly_digest_card")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.28f),
+                            MaterialTheme.colorScheme.surfaceContainer
+                        )
+                    )
+                )
+                .padding(14.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = strings.weeklyDigestTitle,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Text(
+                            text = "${trackedMedia.size} ${strings.trackedBadge} • ${trackedComments.size} ${strings.commentsFound}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    FilledTonalButton(
+                        onClick = onRefresh,
+                        enabled = !isRefreshing,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("library_digest_refresh_btn")
+                    ) {
+                        if (isRefreshing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(15.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = strings.weeklyDigestScanNow,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.weeklyDigestScanNow, maxLines = 1)
+                    }
+                }
+
+                if (trackedAiringToday.isNotEmpty()) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(trackedAiringToday, key = { it.id }) { ep ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CalendarToday,
+                                        contentDescription = strings.weeklyDigestAiringToday,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "${ep.showTitle} • ${ep.episodeCode}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (trackedComments.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = strings.weeklyDigestSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "${posCount}+ • ${neuCount}~ • ${negCount}-",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        ) {
+                            if (posCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(posCount.toFloat() / totalSentiment)
+                                        .fillMaxHeight()
+                                        .background(SentimentPositive)
+                                )
+                            }
+                            if (neuCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(neuCount.toFloat() / totalSentiment)
+                                        .fillMaxHeight()
+                                        .background(SentimentNeutral)
+                                )
+                            }
+                            if (negCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(negCount.toFloat() / totalSentiment)
+                                        .fillMaxHeight()
+                                        .background(SentimentNegative)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

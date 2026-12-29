@@ -40,6 +40,7 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
 
 data class SentimentAnalysisResult(
     val updatedComments: List<AggregatedCommentEntity>,
+    val rejectedCommentIds: List<String> = emptyList(),
     val consensusSummary: String,
     val avgScore: Double,
     val positiveCount: Int,
@@ -47,18 +48,38 @@ data class SentimentAnalysisResult(
     val negativeCount: Int
 )
 
+data class MoodRecommendation(
+    val title: String,
+    val mediaType: String,
+    val reason: String,
+    val viewerQuoteHighlight: String
+)
+
+data class TitleComparisonResult(
+    val titleA: String,
+    val titleB: String,
+    val summaryVerdict: String,
+    val bestForA: String,
+    val bestForB: String,
+    val strengthsA: List<String>,
+    val strengthsB: List<String>
+)
+
 class SentimentAnalyzerService {
 
     private val sentimentSchema = Schema.obj(
         properties = mapOf(
             "consensusSummary" to Schema.string(
-                description = "Concise 2-sentence consensus summary of viewer reactions in the requested output language"
+                description = "Concise 2-sentence consensus summary of valid human viewer reactions in the requested output language"
             ),
             "items" to Schema.array(
-                description = "Sentiment classifications matching each input comment id",
+                description = "Classifications matching each input comment id",
                 items = Schema.obj(
                     properties = mapOf(
                         "id" to Schema.string(description = "Exact comment ID from input"),
+                        "isValidComment" to Schema.boolean(
+                            description = "True ONLY if this is an actual human viewer comment/review about a TV show or movie. Set FALSE if it is website UI text, a comment-form label, email/cookie/privacy/legal notice, login prompt, bot/access verification wall, session message, or technical error."
+                        ),
                         "sentiment" to Schema.enumeration(
                             values = listOf("POSITIVE", "NEUTRAL", "NEGATIVE"),
                             description = "Overall sentiment polarity"
@@ -145,6 +166,7 @@ class SentimentAnalyzerService {
         if (comments.isEmpty()) {
             return SentimentAnalysisResult(
                 updatedComments = emptyList(),
+                rejectedCommentIds = emptyList(),
                 consensusSummary = "",
                 avgScore = 0.0,
                 positiveCount = 0,
@@ -160,8 +182,9 @@ class SentimentAnalyzerService {
         }
 
         val prompt = """
-            Analyze the following TV/movie user comments for "$mediaTitle" ($episodeLabel).
+            Analyze the following scraped TV/movie comments for "$mediaTitle" ($episodeLabel).
             Comments may be in Turkish or English (including Turkish slang, sarcasm, or cinema expressions).
+            CRITICAL FILTERING RULE: Set isValidComment=false for any item that is NOT an actual human viewer review/comment (for example: WordPress comment form notices like "E-posta adresiniz yayınlanmayacak", browser/cookie save checkboxes, privacy/legal disclaimers, login prompts, anti-bot verification messages like "Please wait while we verify your access", session errors, or technical errors). Ignore invalid items when writing consensusSummary.
             Output consensusSummary, moodTag, and note in $outputLang.
             Classify every comment id below:
             $serializedInput
@@ -187,6 +210,7 @@ class SentimentAnalyzerService {
         val itemsArr = root.optJSONArray("items")
 
         val analyzedMap = HashMap<String, AggregatedCommentEntity>()
+        val rejectedIds = HashSet<String>()
         val inputById = batch.associateBy { it.id }
 
         if (itemsArr != null) {
@@ -194,6 +218,11 @@ class SentimentAnalyzerService {
                 val obj = itemsArr.optJSONObject(i) ?: continue
                 val id = obj.optString("id", "")
                 val orig = inputById[id] ?: continue
+                val isValid = obj.optBoolean("isValidComment", true)
+                if (!isValid) {
+                    rejectedIds.add(id)
+                    continue
+                }
                 val label = obj.optString("sentiment", "NEUTRAL").uppercase()
                 val score = obj.optDouble("score", 0.0).coerceIn(-1.0, 1.0)
                 val mood = obj.optString("moodTag", "")
@@ -210,7 +239,9 @@ class SentimentAnalyzerService {
             }
         }
 
-        val updatedList = comments.map { analyzedMap[it.id] ?: it }
+        val updatedList = comments
+            .filterNot { it.id in rejectedIds }
+            .map { analyzedMap[it.id] ?: it }
         val analyzedSubset = updatedList.filter { it.sentimentLabel != "UNANALYZED" }
         val pos = analyzedSubset.count { it.sentimentLabel == "POSITIVE" }
         val neu = analyzedSubset.count { it.sentimentLabel == "NEUTRAL" }
@@ -221,11 +252,293 @@ class SentimentAnalyzerService {
 
         return SentimentAnalysisResult(
             updatedComments = updatedList,
-            consensusSummary = consensus,
+            rejectedCommentIds = rejectedIds.toList(),
+            consensusSummary = if (updatedList.isEmpty()) "" else consensus,
             avgScore = avg,
             positiveCount = pos,
             neutralCount = neu,
             negativeCount = neg
+        )
+    }
+
+    private val translationCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private val translationSchema = Schema.obj(
+        properties = mapOf(
+            "translations" to Schema.array(
+                description = "Turkish translations matching each input id",
+                items = Schema.obj(
+                    properties = mapOf(
+                        "id" to Schema.string(description = "Exact item id from input"),
+                        "tr" to Schema.string(description = "Natural, fluent Turkish synopsis translation")
+                    )
+                )
+            )
+        )
+    )
+
+    private val translationModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = translationSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            }
+        )
+    }
+
+    fun looksTurkish(text: String): Boolean {
+        if (text.isBlank()) return true
+        val lower = text.lowercase()
+        val hasTrChars = lower.any { it in "çğıöşü" }
+        val trWords = listOf(" bir ", " ve ", " için ", " olan ", " ile ", " bu ", " olarak ", " ancak ")
+        val trWordHits = trWords.count { lower.contains(it) }
+        return (hasTrChars && trWordHits >= 1) || trWordHits >= 2
+    }
+
+    suspend fun translateTextsToTurkish(items: Map<String, String>): Map<String, String> {
+        if (items.isEmpty()) return emptyMap()
+        val result = HashMap<String, String>()
+        val pending = LinkedHashMap<String, String>()
+
+        items.forEach { (id, text) ->
+            val clean = text.trim()
+            if (clean.isBlank() || looksTurkish(clean)) return@forEach
+            val cached = translationCache[clean]
+            if (cached != null) {
+                result[id] = cached
+            } else {
+                pending[id] = clean
+            }
+        }
+
+        if (pending.isEmpty()) return result
+
+        val serialized = pending.entries.take(16).joinToString("\n") { (id, text) ->
+            "- id=\"$id\" text=\"${text.replace("\"", "'").take(450)}\""
+        }
+        val prompt = """
+            Translate the following TV show/movie viewer comments, reviews, or descriptions into natural, fluent Turkish (Türkçe).
+            Preserve slang tone, character names, and proper nouns naturally. Do not add extra commentary.
+            Return every id in the JSON translations array:
+            $serialized
+        """.trimIndent()
+
+        runCatching {
+            val jsonStr = withTimeout(PRIMARY_TIMEOUT_MS) {
+                val buffer = StringBuilder()
+                translationModel.generateContentStream(prompt).collect { chunk ->
+                    chunk.text?.let { buffer.append(it) }
+                }
+                buffer.toString()
+            }
+            if (jsonStr.isBlank()) return@runCatching
+            val arr = JSONObject(jsonStr).optJSONArray("translations") ?: return@runCatching
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "")
+                val tr = obj.optString("tr", "").trim()
+                if (id.isNotBlank() && tr.isNotBlank()) {
+                    result[id] = tr
+                    pending[id]?.let { orig -> translationCache[orig] = tr }
+                }
+            }
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            Log.w(TAG, "Turkish translation skipped", e)
+        }
+
+        return result
+    }
+
+    private val moodSchema = Schema.obj(
+        properties = mapOf(
+            "recommendations" to Schema.array(
+                description = "Exactly 3 curated TV show or movie recommendations matching the viewer mood",
+                items = Schema.obj(
+                    properties = mapOf(
+                        "title" to Schema.string(description = "Exact TV show or movie title"),
+                        "mediaType" to Schema.enumeration(values = listOf("TV", "MOVIE")),
+                        "reason" to Schema.string(description = "1-2 punchy sentences explaining why viewer reactions match this mood"),
+                        "viewerQuoteHighlight" to Schema.string(description = "Short viewer vibe highlight in requested language (under 110 chars)")
+                    )
+                )
+            )
+        )
+    )
+
+    private val moodModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = moodSchema
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            }
+        )
+    }
+
+    suspend fun recommendByMood(
+        moodLabel: String,
+        comments: List<AggregatedCommentEntity>,
+        catalogTitles: List<String>,
+        language: AppLanguage
+    ): List<MoodRecommendation> {
+        val outputLang = if (language == AppLanguage.TR) "Turkish (Türkçe)" else "English"
+        val commentSnippets = comments
+            .filter { it.mediaTitle.isNotBlank() && it.content.length >= 25 }
+            .distinctBy { it.mediaTitle.lowercase() to it.id }
+            .take(24)
+            .joinToString("\n") { c ->
+                "- [${c.mediaTitle}] (${c.sentimentLabel}): \"${c.content.replace("\"", "'").take(140)}\""
+            }
+        val catalogContext = catalogTitles.distinct().take(36).joinToString(", ")
+
+        val prompt = """
+            You are a cinema & TV curator inside a viewer-review app.
+            The user wants something to watch matching this mood: "$moodLabel".
+            Do NOT recommend anime.
+            Use the viewer reviews and catalog titles below as primary inspiration (you may also include iconic critically acclaimed live-action TV shows or movies that strongly fit the mood, especially Turkish or global hits if relevant).
+            Viewer reviews in app:
+            ${commentSnippets.ifBlank { "(none yet)" }}
+            Catalog titles in app:
+            ${catalogContext.ifBlank { "Severance, Breaking Bad, Dark, Succession, The Bear, Gibi, Şahsiyet, Parasite, Interstellar, Whiplash" }}
+
+            Return exactly 3 distinct, compelling recommendations with reason and viewerQuoteHighlight written in $outputLang.
+        """.trimIndent()
+
+        val jsonStr = withTimeout(PRIMARY_TIMEOUT_MS) {
+            val buffer = StringBuilder()
+            moodModel.generateContentStream(prompt).collect { chunk ->
+                chunk.text?.let { buffer.append(it) }
+            }
+            buffer.toString()
+        }
+        if (jsonStr.isBlank()) return emptyList()
+
+        val arr = JSONObject(jsonStr).optJSONArray("recommendations") ?: return emptyList()
+        val list = mutableListOf<MoodRecommendation>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val title = obj.optString("title", "").trim()
+            val mediaType = obj.optString("mediaType", "TV").uppercase()
+            val reason = obj.optString("reason", "").trim()
+            val quote = obj.optString("viewerQuoteHighlight", "").trim()
+            if (title.isNotBlank() && reason.isNotBlank()) {
+                list.add(
+                    MoodRecommendation(
+                        title = title,
+                        mediaType = if (mediaType == "MOVIE") "MOVIE" else "TV",
+                        reason = reason,
+                        viewerQuoteHighlight = quote
+                    )
+                )
+            }
+        }
+        return list.take(3)
+    }
+
+    private val compareSchema = Schema.obj(
+        properties = mapOf(
+            "summaryVerdict" to Schema.string(
+                description = "2-3 punchy sentences directly comparing both titles and giving an honest overall verdict"
+            ),
+            "bestForA" to Schema.string(
+                description = "1 concise sentence stating what kind of viewer should choose Title A"
+            ),
+            "bestForB" to Schema.string(
+                description = "1 concise sentence stating what kind of viewer should choose Title B"
+            ),
+            "strengthsA" to Schema.array(
+                description = "Exactly 2 short strengths of Title A (each under 65 chars)",
+                items = Schema.string()
+            ),
+            "strengthsB" to Schema.array(
+                description = "Exactly 2 short strengths of Title B (each under 65 chars)",
+                items = Schema.string()
+            )
+        )
+    )
+
+    private val compareModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = compareSchema
+                maxOutputTokens = 2048
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            }
+        )
+    }
+
+    suspend fun compareTwoTitles(
+        titleA: String,
+        metaA: String,
+        commentsA: List<AggregatedCommentEntity>,
+        titleB: String,
+        metaB: String,
+        commentsB: List<AggregatedCommentEntity>,
+        language: AppLanguage
+    ): TitleComparisonResult {
+        val outputLang = if (language == AppLanguage.TR) "Turkish (Türkçe)" else "English"
+        val snippetsA = commentsA.take(10).joinToString("\n") { c ->
+            "- (${c.sentimentLabel}): \"${c.content.replace("\"", "'").take(150)}\""
+        }.ifBlank { "(no scanned viewer reviews yet; use your cinema knowledge)" }
+        val snippetsB = commentsB.take(10).joinToString("\n") { c ->
+            "- (${c.sentimentLabel}): \"${c.content.replace("\"", "'").take(150)}\""
+        }.ifBlank { "(no scanned viewer reviews yet; use your cinema knowledge)" }
+
+        val prompt = """
+            You are an insightful cinema & TV critic inside a viewer-review app.
+            Compare these two titles head-to-head to help a viewer decide which one to watch tonight.
+            Keep every field spoiler-free and written in natural $outputLang.
+
+            TITLE A: "$titleA" ($metaA)
+            Viewer reviews for Title A:
+            $snippetsA
+
+            TITLE B: "$titleB" ($metaB)
+            Viewer reviews for Title B:
+            $snippetsB
+
+            Respond strictly with JSON matching the schema.
+        """.trimIndent()
+
+        val jsonStr = withTimeout(PRIMARY_TIMEOUT_MS) {
+            val buffer = StringBuilder()
+            compareModel.generateContentStream(prompt).collect { chunk ->
+                chunk.text?.let { buffer.append(it) }
+            }
+            buffer.toString()
+        }
+        val obj = JSONObject(jsonStr)
+        fun readList(key: String): List<String> {
+            val arr = obj.optJSONArray(key) ?: return emptyList()
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i, "").trim()
+                    if (v.isNotBlank()) add(v)
+                }
+            }.take(2)
+        }
+        return TitleComparisonResult(
+            titleA = titleA,
+            titleB = titleB,
+            summaryVerdict = obj.optString("summaryVerdict", "").trim(),
+            bestForA = obj.optString("bestForA", "").trim(),
+            bestForB = obj.optString("bestForB", "").trim(),
+            strengthsA = readList("strengthsA"),
+            strengthsB = readList("strengthsB")
         )
     }
 }

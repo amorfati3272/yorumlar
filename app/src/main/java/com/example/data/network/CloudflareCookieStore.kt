@@ -50,19 +50,25 @@ object CloudflareCookieStore {
             .cookieJar(webViewCookieJar)
             .followRedirects(true)
             .followSslRedirects(true)
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(12, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
             .addInterceptor { chain ->
-                val req = chain.request().newBuilder()
-                    .header("User-Agent", USER_AGENT)
-                    .header(
+                val orig = chain.request()
+                val builder = orig.newBuilder()
+                if (orig.header("User-Agent") == null) {
+                    builder.header("User-Agent", USER_AGENT)
+                }
+                if (orig.header("Accept") == null) {
+                    builder.header(
                         "Accept",
                         "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7"
                     )
-                    .header("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7")
-                    .build()
-                chain.proceed(req)
+                }
+                if (orig.header("Accept-Language") == null) {
+                    builder.header("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7")
+                }
+                chain.proceed(builder.build())
             }
             .addInterceptor(logging)
             .build()
@@ -79,15 +85,35 @@ object CloudflareCookieStore {
         val server = headers["Server"].orEmpty().lowercase()
         val cfMitigated = headers["cf-mitigated"].orEmpty().lowercase()
         if (cfMitigated.contains("challenge")) return true
-        val lowerBody = body.take(6000).lowercase()
+        val lowerBody = body.take(8000).lowercase()
         val hasChallengeMarkers = lowerBody.contains("just a moment") ||
             lowerBody.contains("cf-browser-verification") ||
             lowerBody.contains("challenge-platform") ||
             lowerBody.contains("turnstile") ||
             lowerBody.contains("güvenlik doğrulaması yapılıyor") ||
-            lowerBody.contains("checking your browser")
+            lowerBody.contains("checking your browser") ||
+            lowerBody.contains("please wait while we verify your access") ||
+            lowerBody.contains("verify you are human") ||
+            lowerBody.contains("verifying you are human") ||
+            lowerBody.contains("human verification") ||
+            lowerBody.contains("pardon our interruption") ||
+            lowerBody.contains("access to this page has been denied") ||
+            lowerBody.contains("px-captcha") ||
+            lowerBody.contains("perimeterx") ||
+            lowerBody.contains("geo.captcha-delivery.com") ||
+            lowerBody.contains("datadome") ||
+            lowerBody.contains("ddos-guard") ||
+            lowerBody.contains("incapsula incident") ||
+            lowerBody.contains("sucuri website firewall") ||
+            lowerBody.contains("enable javascript and cookies to continue") ||
+            lowerBody.contains("attention required! | cloudflare")
         if (hasChallengeMarkers) return true
-        return (statusCode == 403 || statusCode == 503) &&
-            (server.contains("cloudflare") || headers["CF-RAY"] != null)
+        return (statusCode == 403 || statusCode == 429 || statusCode == 503) &&
+            (server.contains("cloudflare") ||
+                server.contains("ddos-guard") ||
+                server.contains("sucuri") ||
+                headers["CF-RAY"] != null ||
+                headers["X-DataDome"] != null ||
+                headers["X-PX-Blocked"] != null)
     }
 }

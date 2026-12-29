@@ -29,13 +29,21 @@ val SoftSlateSurface = Color(0xFFECEFF6)
 val DeepIndigoPrimary = Color(0xFF3155B8)
 val DeepAmberSecondary = Color(0xFFB36B00)
 
-// Sentiment & Status Semantics
+// Sentiment & Status Semantics (Dark & Light)
 val SentimentPositive = Color(0xFF34D399)
 val SentimentPositiveBg = Color(0xFF0E3A2D)
+val SentimentPositiveLight = Color(0xFF0F7653)
+val SentimentPositiveLightBg = Color(0xFFD8F7EA)
+
 val SentimentNeutral = Color(0xFF94A3B8)
 val SentimentNeutralBg = Color(0xFF252D3D)
+val SentimentNeutralLight = Color(0xFF475569)
+val SentimentNeutralLightBg = Color(0xFFE7ECF4)
+
 val SentimentNegative = Color(0xFFF87171)
 val SentimentNegativeBg = Color(0xFF451A1F)
+val SentimentNegativeLight = Color(0xFFB91C1C)
+val SentimentNegativeLightBg = Color(0xFFFDE4E4)
 
 val StatusCloudflare = Color(0xFFF59E0B)
 val StatusActive = Color(0xFF10B981)

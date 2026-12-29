@@ -12,14 +12,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.ShowChart
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Movie
-import androidx.compose.material.icons.outlined.ShowChart
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -46,22 +48,31 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.ai.configureAppCheck
 import com.example.data.local.ThemeMode
+import com.example.i18n.AppLanguage
 import com.example.i18n.LocalAppStrings
 import com.example.i18n.stringsFor
 import com.example.ui.components.CloudflareChallengeSheet
 import com.example.ui.components.CustomLinkSheet
+import com.example.ui.screens.CommentGameScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DiscoverScreen
+import com.example.ui.screens.EpisodeDetailScreen
 import com.example.ui.screens.LibraryScreen
-import com.example.ui.screens.SourcesScreen
-import com.example.ui.screens.TrendsScreen
+import com.example.ui.screens.SeasonDetailScreen
+import com.example.ui.screens.SeriesOverviewScreen
+import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.YorumlarTheme
 import com.example.ui.viewmodel.YorumlarViewModel
 import com.example.worker.NotificationHelper
 
 const val ROUTE_DASHBOARD = "dashboard"
+const val ROUTE_DISCOVER = "discover"
 const val ROUTE_LIBRARY = "library"
-const val ROUTE_SOURCES = "sources"
-const val ROUTE_TRENDS = "trends"
+const val ROUTE_GAME = "game"
+const val ROUTE_SETTINGS = "settings"
+const val ROUTE_SERIES_OVERVIEW = "series_overview"
+const val ROUTE_SEASON_DETAIL = "season_detail"
+const val ROUTE_EPISODE_DETAIL = "episode_detail"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -94,18 +105,33 @@ fun YorumlarApp(
     val targets by viewModel.targets.collectAsStateWithLifecycle()
     val mediaLibrary by viewModel.mediaLibrary.collectAsStateWithLifecycle()
     val comments by viewModel.allComments.collectAsStateWithLifecycle()
-    val snapshots by viewModel.sentimentSnapshots.collectAsStateWithLifecycle()
     val latestSnapshot by viewModel.latestSnapshot.collectAsStateWithLifecycle()
+    val discoverCatalog by viewModel.discoverCatalog.collectAsStateWithLifecycle()
+    val isLoadingDiscover by viewModel.isLoadingDiscover.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val episodeQuery by viewModel.episodeQuery.collectAsStateWithLifecycle()
     val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
+    val scanProgress by viewModel.scanProgress.collectAsStateWithLifecycle()
+    val isFetchingRandom by viewModel.isFetchingRandom.collectAsStateWithLifecycle()
+    val isRefreshingDigest by viewModel.isRefreshingDigest.collectAsStateWithLifecycle()
+    val translatingCommentIds by viewModel.translatingCommentIds.collectAsStateWithLifecycle()
     val isCheckingDomains by viewModel.isCheckingDomains.collectAsStateWithLifecycle()
     val aiState by viewModel.aiState.collectAsStateWithLifecycle()
+    val moodRecState by viewModel.moodRecState.collectAsStateWithLifecycle()
+    val compareState by viewModel.compareState.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val lastScanReports by viewModel.lastScanReports.collectAsStateWithLifecycle()
+    val pendingCfTasks by viewModel.pendingCloudflareTasks.collectAsStateWithLifecycle()
     val activeCfTask by viewModel.activeCloudflareTask.collectAsStateWithLifecycle()
     val metadataResults by viewModel.metadataSearchResults.collectAsStateWithLifecycle()
     val isSearchingMetadata by viewModel.isSearchingMetadata.collectAsStateWithLifecycle()
     val selectedMediaEpisodes by viewModel.selectedMediaEpisodes.collectAsStateWithLifecycle()
+    val activeSeriesDetail by viewModel.activeSeriesDetail.collectAsStateWithLifecycle()
+    val isLoadingSeriesDetail by viewModel.isLoadingSeriesDetail.collectAsStateWithLifecycle()
+    val selectedSeasonNumber by viewModel.selectedSeasonNumber.collectAsStateWithLifecycle()
+    val selectedEpisode by viewModel.selectedEpisode.collectAsStateWithLifecycle()
+
+    val trackedIds = remember(mediaLibrary) { mediaLibrary.map { it.id }.toSet() }
 
     val isDark = when (preferences.themeMode) {
         ThemeMode.DARK -> true
@@ -118,6 +144,8 @@ fun YorumlarApp(
     }
 
     var showCustomLinkSheet by remember { mutableStateOf(false) }
+    var settingsInitialSection by remember { mutableStateOf("SOURCES") }
+    var settingsSectionNonce by remember { mutableStateOf(0) }
 
     CompositionLocalProvider(LocalAppStrings provides localizedStrings) {
         YorumlarTheme(darkTheme = isDark) {
@@ -135,6 +163,13 @@ fun YorumlarApp(
                     testTag = "nav_dashboard"
                 ),
                 NavDestinationItem(
+                    route = ROUTE_DISCOVER,
+                    label = strings.navDiscover,
+                    selectedIcon = Icons.Filled.Explore,
+                    unselectedIcon = Icons.Outlined.Explore,
+                    testTag = "nav_discover"
+                ),
+                NavDestinationItem(
                     route = ROUTE_LIBRARY,
                     label = strings.navLibrary,
                     selectedIcon = Icons.Filled.Movie,
@@ -142,18 +177,18 @@ fun YorumlarApp(
                     testTag = "nav_library"
                 ),
                 NavDestinationItem(
-                    route = ROUTE_SOURCES,
-                    label = strings.navSources,
-                    selectedIcon = Icons.Filled.Hub,
-                    unselectedIcon = Icons.Outlined.Hub,
-                    testTag = "nav_sources"
+                    route = ROUTE_GAME,
+                    label = strings.navGame,
+                    selectedIcon = Icons.Filled.SportsEsports,
+                    unselectedIcon = Icons.Outlined.SportsEsports,
+                    testTag = "nav_game"
                 ),
                 NavDestinationItem(
-                    route = ROUTE_TRENDS,
-                    label = strings.navTrends,
-                    selectedIcon = Icons.Filled.ShowChart,
-                    unselectedIcon = Icons.Outlined.ShowChart,
-                    testTag = "nav_trends"
+                    route = ROUTE_SETTINGS,
+                    label = strings.navSettings,
+                    selectedIcon = Icons.Filled.Settings,
+                    unselectedIcon = Icons.Outlined.Settings,
+                    testTag = "nav_settings"
                 )
             )
 
@@ -167,26 +202,36 @@ fun YorumlarApp(
                 }
             }
 
+            val isDetailRoute = currentRoute == ROUTE_SERIES_OVERVIEW ||
+                currentRoute == ROUTE_SEASON_DETAIL ||
+                currentRoute == ROUTE_EPISODE_DETAIL
+
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useRail = maxWidth >= 600.dp
 
                 Scaffold(
                     contentWindowInsets = WindowInsets.safeDrawing,
                     bottomBar = {
-                        if (!useRail) {
+                        if (!useRail && !isDetailRoute) {
                             NavigationBar {
                                 navItems.forEach { item ->
                                     val selected = currentRoute == item.route
                                     NavigationBarItem(
                                         selected = selected,
-                                        onClick = { navigateTo(item.route) },
+                                        onClick = {
+                                            if (item.route == ROUTE_SETTINGS && currentRoute != ROUTE_SETTINGS) {
+                                                settingsInitialSection = "SOURCES"
+                                                settingsSectionNonce++
+                                            }
+                                            navigateTo(item.route)
+                                        },
                                         icon = {
                                             Icon(
                                                 imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
                                                 contentDescription = item.label
                                             )
                                         },
-                                        label = { Text(item.label) },
+                                        label = { Text(item.label, maxLines = 1) },
                                         modifier = Modifier.testTag(item.testTag)
                                     )
                                 }
@@ -205,14 +250,20 @@ fun YorumlarApp(
                                     val selected = currentRoute == item.route
                                     NavigationRailItem(
                                         selected = selected,
-                                        onClick = { navigateTo(item.route) },
+                                        onClick = {
+                                            if (item.route == ROUTE_SETTINGS && currentRoute != ROUTE_SETTINGS) {
+                                                settingsInitialSection = "SOURCES"
+                                                settingsSectionNonce++
+                                            }
+                                            navigateTo(item.route)
+                                        },
                                         icon = {
                                             Icon(
                                                 imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
                                                 contentDescription = item.label
                                             )
                                         },
-                                        label = { Text(item.label) },
+                                        label = { Text(item.label, maxLines = 1) },
                                         modifier = Modifier.testTag(item.testTag)
                                     )
                                 }
@@ -225,27 +276,101 @@ fun YorumlarApp(
                             modifier = Modifier.fillMaxSize()
                         ) {
                             composable(ROUTE_DASHBOARD) {
+                                val catalogItems = remember(discoverCatalog) {
+                                    discoverCatalog.rows.flatMap { it.items }
+                                }
                                 DashboardScreen(
                                     searchQuery = searchQuery,
-                                    episodeQuery = episodeQuery,
                                     comments = comments,
+                                    mediaLibrary = mediaLibrary,
+                                    catalogMedia = catalogItems,
+                                    airingToday = discoverCatalog.airingToday,
+                                    hiddenMediaTitles = preferences.hiddenMediaTitles,
                                     latestSnapshot = latestSnapshot,
                                     aiState = aiState,
                                     isScanning = isScanning,
+                                    scanProgress = scanProgress,
+                                    isFetchingRandom = isFetchingRandom,
+                                    isRefreshingDigest = isRefreshingDigest,
+                                    translatingCommentIds = translatingCommentIds,
                                     statusMessage = statusMessage,
-                                    currentLanguage = preferences.language,
+                                    lastScanReports = lastScanReports,
+                                    pendingCloudflareTasks = pendingCfTasks,
                                     onSearchQueryChange = viewModel::updateSearchQuery,
-                                    onEpisodeQueryChange = viewModel::updateEpisodeQuery,
-                                    onScanClick = { viewModel.scanComments() },
+                                    onDiscoverRandomComments = { visibleIds ->
+                                        viewModel.discoverRandomFeedComments(
+                                            isAutoSeed = false,
+                                            markVisibleSeenIds = visibleIds
+                                        )
+                                    },
+                                    onRefreshForYou = viewModel::scanWeeklyLibraryDigest,
+                                    onOpenSeriesByTitle = { title ->
+                                        viewModel.openSeriesByTitle(title)
+                                        navController.navigate(ROUTE_SERIES_OVERVIEW)
+                                    },
+                                    onOpenAiringEpisode = { airing ->
+                                        viewModel.openAiringTodayEpisode(airing)
+                                        navController.navigate(ROUTE_EPISODE_DETAIL)
+                                    },
+                                    onQuickAddLibrary = viewModel::quickAddMediaByTitle,
+                                    onHideMediaTitle = viewModel::hideMediaTitle,
+                                    onClearHiddenTitles = viewModel::clearHiddenMediaTitles,
+                                    onToggleFavorite = viewModel::toggleFavoriteComment,
+                                    onTranslateComment = viewModel::translateCommentToTurkish,
                                     onCustomLinkClick = { showCustomLinkSheet = true },
                                     onAnalyzeClick = viewModel::analyzePendingOrVisibleComments,
-                                    onLanguageToggle = viewModel::setLanguage
+                                    onSolveCloudflareTask = viewModel::openCloudflareTask
+                                )
+                            }
+
+                            composable(ROUTE_DISCOVER) {
+                                DiscoverScreen(
+                                    catalog = discoverCatalog,
+                                    language = preferences.language,
+                                    isLoading = isLoadingDiscover,
+                                    trackedIds = trackedIds,
+                                    mediaLibrary = mediaLibrary,
+                                    allComments = comments,
+                                    moodRecState = moodRecState,
+                                    compareState = compareState,
+                                    searchResults = metadataResults,
+                                    isSearching = isSearchingMetadata,
+                                    onSearchMetadata = viewModel::searchMetadata,
+                                    onRefresh = viewModel::refreshDiscover,
+                                    onOpenCatalogSettings = {
+                                        settingsInitialSection = "GENERAL"
+                                        settingsSectionNonce++
+                                        navigateTo(ROUTE_SETTINGS)
+                                    },
+                                    onSelectMood = viewModel::recommendByMood,
+                                    onCompareTitles = viewModel::compareTitles,
+                                    onClearComparison = viewModel::clearComparison,
+                                    onAddToLibrary = viewModel::saveToLibrary,
+                                    onOpenMedia = { media ->
+                                        viewModel.openSeries(media)
+                                        navController.navigate(ROUTE_SERIES_OVERVIEW)
+                                    },
+                                    onOpenMediaByTitle = { title ->
+                                        viewModel.openSeriesByTitle(title)
+                                        navController.navigate(ROUTE_SERIES_OVERVIEW)
+                                    },
+                                    onOpenAiringEpisode = { airing ->
+                                        viewModel.openAiringTodayEpisode(airing)
+                                        navController.navigate(ROUTE_EPISODE_DETAIL)
+                                    },
+                                    onScanComments = { title, episode, imdbId ->
+                                        viewModel.scanComments(title, episode, imdbId)
+                                        navigateTo(ROUTE_DASHBOARD)
+                                    }
                                 )
                             }
 
                             composable(ROUTE_LIBRARY) {
                                 LibraryScreen(
                                     trackedMedia = mediaLibrary,
+                                    allComments = comments,
+                                    airingToday = discoverCatalog.airingToday,
+                                    isRefreshingDigest = isRefreshingDigest,
                                     searchResults = metadataResults,
                                     isSearching = isSearchingMetadata,
                                     episodes = selectedMediaEpisodes,
@@ -253,37 +378,155 @@ fun YorumlarApp(
                                     onSaveMedia = viewModel::saveToLibrary,
                                     onRemoveMedia = viewModel::removeFromLibrary,
                                     onLoadEpisodes = viewModel::loadEpisodesForMedia,
+                                    onOpenMedia = { media ->
+                                        viewModel.openSeries(media)
+                                        navController.navigate(ROUTE_SERIES_OVERVIEW)
+                                    },
+                                    onRefreshWeeklyDigest = viewModel::scanWeeklyLibraryDigest,
                                     onScanCommentsForMedia = { title, episode, imdbId ->
                                         viewModel.scanComments(title, episode, imdbId)
+                                        navigateTo(ROUTE_DASHBOARD)
+                                    },
+                                    preferences = preferences,
+                                    translatingCommentIds = translatingCommentIds,
+                                    onOpenMediaByTitle = { title ->
+                                        viewModel.openSeriesByTitle(title)
+                                        navController.navigate(ROUTE_SERIES_OVERVIEW)
+                                    },
+                                    onToggleFavorite = viewModel::toggleFavoriteComment,
+                                    onTranslateComment = viewModel::translateCommentToTurkish
+                                )
+                            }
+
+                            composable(ROUTE_SERIES_OVERVIEW) {
+                                val currentDetail = activeSeriesDetail
+                                val isInLibrary = currentDetail?.media?.id?.let { it in trackedIds } ?: false
+                                SeriesOverviewScreen(
+                                    detail = currentDetail,
+                                    isLoadingDetail = isLoadingSeriesDetail,
+                                    isTracked = isInLibrary,
+                                    allComments = comments,
+                                    isScanning = isScanning,
+                                    scanProgress = scanProgress,
+                                    translatingCommentIds = translatingCommentIds,
+                                    statusMessage = statusMessage,
+                                    aiState = aiState,
+                                    pendingCloudflareTasks = pendingCfTasks,
+                                    onBack = { navController.popBackStack() },
+                                    onToggleLibrary = { media ->
+                                        if (media.id in trackedIds) {
+                                            viewModel.removeFromLibrary(media.id)
+                                        } else {
+                                            viewModel.saveToLibrary(media)
+                                        }
+                                    },
+                                    onSelectSeason = { seasonNum ->
+                                        viewModel.selectSeason(seasonNum)
+                                        navController.navigate(ROUTE_SEASON_DETAIL)
+                                    },
+                                    onScanSeriesComments = { title, imdbId ->
+                                        viewModel.scanComments(title, "", imdbId)
+                                    },
+                                    onAnalyzeComments = viewModel::analyzePendingOrVisibleComments,
+                                    onToggleFavorite = viewModel::toggleFavoriteComment,
+                                    onTranslateComment = viewModel::translateCommentToTurkish,
+                                    onSolveCloudflareTask = viewModel::openCloudflareTask
+                                )
+                            }
+
+                            composable(ROUTE_SEASON_DETAIL) {
+                                SeasonDetailScreen(
+                                    detail = activeSeriesDetail,
+                                    seasonNumber = selectedSeasonNumber,
+                                    allComments = comments,
+                                    isScanning = isScanning,
+                                    onBack = { navController.popBackStack() },
+                                    onSwitchSeason = viewModel::selectSeason,
+                                    onSelectEpisode = { episode ->
+                                        viewModel.selectEpisode(episode)
+                                        navController.navigate(ROUTE_EPISODE_DETAIL)
+                                    },
+                                    onScanSeasonComments = { title, seasonCode, imdbId ->
+                                        viewModel.scanComments(title, seasonCode, imdbId)
                                         navigateTo(ROUTE_DASHBOARD)
                                     }
                                 )
                             }
 
-                            composable(ROUTE_SOURCES) {
-                                SourcesScreen(
-                                    targets = targets,
-                                    isCheckingDomains = isCheckingDomains,
-                                    onToggleTarget = viewModel::toggleTargetEnabled,
-                                    onCheckAllDomains = viewModel::checkAllDomains,
-                                    onSolveCloudflare = viewModel::openCloudflareForTarget,
-                                    onAddCustomTarget = viewModel::addCustomTarget,
-                                    onDeleteTarget = viewModel::deleteTarget
+                            composable(ROUTE_EPISODE_DETAIL) {
+                                EpisodeDetailScreen(
+                                    detail = activeSeriesDetail,
+                                    episode = selectedEpisode,
+                                    allComments = comments,
+                                    isScanning = isScanning,
+                                    scanProgress = scanProgress,
+                                    translatingCommentIds = translatingCommentIds,
+                                    statusMessage = statusMessage,
+                                    aiState = aiState,
+                                    pendingCloudflareTasks = pendingCfTasks,
+                                    onBack = { navController.popBackStack() },
+                                    onSelectEpisode = viewModel::selectEpisode,
+                                    onScanEpisodeComments = { title, epCode, imdbId ->
+                                        viewModel.scanComments(title, epCode, imdbId)
+                                    },
+                                    onAnalyzeComments = viewModel::analyzePendingOrVisibleComments,
+                                    onToggleFavorite = viewModel::toggleFavoriteComment,
+                                    onTranslateComment = viewModel::translateCommentToTurkish,
+                                    onSolveCloudflareTask = viewModel::openCloudflareTask
                                 )
                             }
 
-                            composable(ROUTE_TRENDS) {
-                                TrendsScreen(
+                            composable(ROUTE_GAME) {
+                                CommentGameScreen(
                                     comments = comments,
-                                    snapshots = snapshots,
+                                    discoverCatalog = discoverCatalog,
+                                    mediaLibrary = mediaLibrary,
+                                    bestStreak = preferences.gameBestStreak,
+                                    totalCorrect = preferences.gameTotalCorrect,
+                                    higherLowerBestStreak = preferences.higherLowerBestStreak,
+                                    dailyChallengeDate = preferences.dailyChallengeDate,
+                                    dailyChallengeResultsCsv = preferences.dailyChallengeResultsCsv,
+                                    autoTranslateToTurkish = preferences.language == AppLanguage.TR,
+                                    isFetchingMore = isFetchingRandom,
+                                    translatingCommentIds = translatingCommentIds,
+                                    onRecordAnswer = viewModel::recordGameAnswer,
+                                    onRecordHigherLowerStreak = viewModel::recordHigherLowerStreak,
+                                    onSaveDailyChallenge = viewModel::saveDailyChallenge,
+                                    onFetchMoreQuestions = {
+                                        viewModel.discoverRandomFeedComments(isAutoSeed = false)
+                                    },
+                                    onTranslateComment = viewModel::translateCommentToTurkish,
+                                    onOpenMediaByTitle = { title ->
+                                        viewModel.openSeriesByTitle(title)
+                                        navController.navigate(ROUTE_SERIES_OVERVIEW)
+                                    }
+                                )
+                            }
+
+                            composable(ROUTE_SETTINGS) {
+                                SettingsScreen(
                                     targets = targets,
+                                    commentCount = comments.size,
+                                    isCheckingDomains = isCheckingDomains,
                                     preferences = preferences,
+                                    initialSection = settingsInitialSection,
+                                    initialSectionNonce = settingsSectionNonce,
+                                    onToggleTarget = viewModel::toggleTargetEnabled,
+                                    onSetAllTargetsEnabled = viewModel::setAllTargetsEnabled,
+                                    onCheckAllDomains = viewModel::checkAllDomains,
+                                    onSolveCloudflare = viewModel::openCloudflareForTarget,
+                                    onAddCustomTarget = viewModel::addCustomTarget,
+                                    onUpdateTargetDomain = viewModel::updateTargetDomain,
+                                    onDeleteTarget = viewModel::deleteTarget,
+                                    onToggleDiscoverCatalog = viewModel::toggleDiscoverCatalog,
+                                    onSetDiscoverCatalogs = viewModel::setDiscoverCatalogs,
                                     onSetNotificationsEnabled = viewModel::setNotificationsEnabled,
                                     onSetCheckIntervalHours = viewModel::setCheckIntervalHours,
                                     onSetLanguage = viewModel::setLanguage,
                                     onSetThemeMode = viewModel::setThemeMode,
                                     onSaveApiKeys = viewModel::saveApiKeys,
-                                    onSendTestNotification = viewModel::sendTestNotification
+                                    onSendTestNotification = viewModel::sendTestNotification,
+                                    onClearFeed = viewModel::clearFeed
                                 )
                             }
                         }
