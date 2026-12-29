@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Yorumlar</string>
+    <string name="nav_dashboard">Akış</string>
+    <string name="nav_library">Kitaplık</string>
+    <string name="nav_sources">Kaynaklar</string>
+    <string name="nav_trends">Trendler</string>
+
+    <string name="search_placeholder">Dizi, film veya bölüm ara (ör. Severance S02E03)…</string>
+    <string name="btn_custom_link">Özel Bağlantı</string>
+    <string name="btn_scan_comments">Yorumları Tara</string>
+    <string name="btn_analyze_ai">Gemini Duygu Analizi</string>
+    <string name="btn_check_domains">Alan Adlarını Kontrol Et</string>
+    <string name="btn_add_media">Dizi / Film Ekle</string>
+
+    <string name="cloudflare_solving_title">Cloudflare görevi çözülüyor…</string>
+    <string name="cloudflare_solving_desc">Bu biraz zaman alabilir. Cloudflare görevleri bazen bir kutucuğu işaretlemek gibi elle müdahale gerektirebilir; bu nedenle işlem çok uzun sürüyorsa, işlemi tamamlamak için üst çubuktan WebView\'i açın.</string>
+    <string name="cloudflare_toggle_webview_cd">WebView görünümünü aç veya gizle</string>
+    <string name="cloudflare_cleared_toast">Cloudflare doğrulaması tamamlandı, yorumlar yenileniyor.</string>
+
+    <string name="sentiment_positive">Olumlu</string>
+    <string name="sentiment_neutral">Nötr</string>
+    <string name="sentiment_negative">Olumsuz</string>
+
+    <string name="notif_channel_name">Yeni Yorum Bildirimleri</string>
+    <string name="notif_channel_desc">Takip edilen dizi, film ve özel bağlantılardaki yeni yorumlar ile duygu değişimleri.</string>
+</resources>

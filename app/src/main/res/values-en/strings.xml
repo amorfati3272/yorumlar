@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Yorumlar</string>
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_library">Library</string>
+    <string name="nav_sources">Sources</string>
+    <string name="nav_trends">Trends</string>
+
+    <string name="search_placeholder">Search TV show, movie, or episode (e.g. Severance S02E03)…</string>
+    <string name="btn_custom_link">Custom Link</string>
+    <string name="btn_scan_comments">Scan Comments</string>
+    <string name="btn_analyze_ai">Gemini Sentiment</string>
+    <string name="btn_check_domains">Check Domains</string>
+    <string name="btn_add_media">Add Show / Movie</string>
+
+    <string name="cloudflare_solving_title">Solving Cloudflare challenge…</string>
+    <string name="cloudflare_solving_desc">This may take a moment. Cloudflare tasks sometimes require manual action such as checking a box; if it takes too long, open WebView from the top bar to complete it.</string>
+    <string name="cloudflare_toggle_webview_cd">Toggle WebView visibility</string>
+    <string name="cloudflare_cleared_toast">Cloudflare clearance completed, refreshing comments.</string>
+
+    <string name="sentiment_positive">Positive</string>
+    <string name="sentiment_neutral">Neutral</string>
+    <string name="sentiment_negative">Negative</string>
+
+    <string name="notif_channel_name">New Comment Alerts</string>
+    <string name="notif_channel_desc">Alerts for new comments and sentiment shifts on tracked shows, movies, and custom links.</string>
+</resources>

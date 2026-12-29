@@ -1,0 +1,6 @@
+{
+  "name": "Yorumlar",
+  "description": "Dizi ve film yorum toplayici, duygu analizi, aktif alan adi izleme ve Cloudflare WebView dogrulama paneli.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
