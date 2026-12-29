@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -38,7 +43,6 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Star
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -60,6 +64,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -81,8 +87,8 @@ import com.example.i18n.LocalAppStrings
 import com.example.ui.components.CinemaEmptyStateCard
 import com.example.ui.components.DecisionAssistantCard
 import com.example.ui.components.DiscoverLoadingSkeleton
+import com.example.ui.components.MediaAddActionMenu
 import com.example.ui.components.PosterAsyncImage
-import com.example.ui.viewmodel.CompareUiState
 import com.example.ui.viewmodel.MoodRecUiState
 
 @Composable
@@ -91,19 +97,17 @@ fun DiscoverScreen(
     language: AppLanguage,
     isLoading: Boolean,
     trackedIds: Set<String>,
+    compareQueueIds: Set<String>,
+    compareQueueCount: Int,
     mediaLibrary: List<MediaItemEntity>,
-    allComments: List<AggregatedCommentEntity>,
     moodRecState: MoodRecUiState,
-    compareState: CompareUiState,
     searchResults: List<MediaItemEntity>,
     isSearching: Boolean,
     onSearchMetadata: (String) -> Unit,
     onRefresh: () -> Unit,
-    onOpenCatalogSettings: () -> Unit,
     onSelectMood: (moodKey: String, moodPromptLabel: String) -> Unit,
-    onCompareTitles: (MediaItemEntity, MediaItemEntity) -> Unit,
-    onClearComparison: () -> Unit,
     onAddToLibrary: (MediaItemEntity) -> Unit,
+    onToggleCompare: (MediaItemEntity) -> Unit,
     onOpenMedia: (MediaItemEntity) -> Unit,
     onOpenMediaByTitle: (String) -> Unit,
     onOpenAiringEpisode: (AiringTodayItem) -> Unit,
@@ -113,6 +117,16 @@ fun DiscoverScreen(
     val strings = LocalAppStrings.current
     var selectedFilter by remember { mutableStateOf("ALL") }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var showSearchBar by rememberSaveable { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
+    val isSearchVisible = showSearchBar || searchQuery.isNotBlank()
+
+    LaunchedEffect(showSearchBar) {
+        if (showSearchBar) {
+            delay(80L)
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
 
     LaunchedEffect(searchQuery) {
         val trimmed = searchQuery.trim()
@@ -148,6 +162,8 @@ fun DiscoverScreen(
 
     val filterOptions = listOf(
         "ALL" to strings.discoverFilterAll,
+        "TRAKT" to "Trakt",
+        "LETTERBOXD" to "Letterboxd",
         "CINEMETA" to "Cinemeta",
         "NUVIO" to "Nuvio",
         "TV" to strings.discoverFilterShows,
@@ -160,6 +176,12 @@ fun DiscoverScreen(
 
     val filteredRows = remember(catalog.rows, selectedFilter) {
         catalog.rows.mapNotNull { row ->
+            if (selectedFilter == "TRAKT" && row.provider != DiscoverProvider.TRAKT) {
+                return@mapNotNull null
+            }
+            if (selectedFilter == "LETTERBOXD" && row.provider != DiscoverProvider.LETTERBOXD) {
+                return@mapNotNull null
+            }
             if (selectedFilter == "CINEMETA" && row.provider != DiscoverProvider.CINEMETA) {
                 return@mapNotNull null
             }
@@ -167,7 +189,7 @@ fun DiscoverScreen(
                 return@mapNotNull null
             }
             val matchingItems = when (selectedFilter) {
-                "ALL", "CINEMETA", "NUVIO" -> row.items
+                "ALL", "TRAKT", "LETTERBOXD", "CINEMETA", "NUVIO" -> row.items
                 "TV" -> row.items.filter { it.mediaType.equals("TV", ignoreCase = true) }
                 "MOVIE" -> row.items.filter { it.mediaType.equals("MOVIE", ignoreCase = true) }
                 "Drama" -> row.items.filter {
@@ -252,12 +274,21 @@ fun DiscoverScreen(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
-                            onClick = onOpenCatalogSettings,
-                            modifier = Modifier.testTag("discover_catalogs_settings_btn")
+                            onClick = {
+                                if (isSearchVisible) {
+                                    searchQuery = ""
+                                    onSearchMetadata("")
+                                    showSearchBar = false
+                                } else {
+                                    showSearchBar = true
+                                }
+                            },
+                            modifier = Modifier.testTag("discover_search_toggle_btn")
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Tune,
-                                contentDescription = strings.customizeCatalogs
+                                imageVector = if (isSearchVisible) Icons.Outlined.Clear else Icons.Outlined.Search,
+                                contentDescription = if (isSearchVisible) strings.cancel else strings.discoverSearchHint,
+                                tint = if (isSearchVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                             )
                         }
                         IconButton(
@@ -281,71 +312,78 @@ fun DiscoverScreen(
                 }
             }
 
-            // Unified Search Bar (Catalog + IMDb / TVMaze / iTunes / OMDb)
+            // Collapsible Unified Search Bar (Catalog + IMDb / TVMaze / iTunes / OMDb)
             item(key = "discover_unified_search") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                AnimatedVisibility(
+                    visible = isSearchVisible,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
                 ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = {
-                            Text(
-                                text = strings.discoverSearchHint,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(Icons.Outlined.Search, contentDescription = null)
-                        },
-                        trailingIcon = {
-                            if (searchQuery.isNotBlank()) {
-                                IconButton(
-                                    onClick = {
-                                        searchQuery = ""
-                                        onSearchMetadata("")
-                                    },
-                                    modifier = Modifier.testTag("discover_search_clear_btn")
-                                ) {
-                                    Icon(Icons.Outlined.Clear, contentDescription = strings.cancel)
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = {
-                                if (searchQuery.isNotBlank()) onSearchMetadata(searchQuery.trim())
-                            }
-                        ),
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("discover_search_input")
-                    )
-                    Button(
-                        onClick = {
-                            if (searchQuery.isNotBlank()) onSearchMetadata(searchQuery.trim())
-                        },
-                        enabled = searchQuery.isNotBlank() && !isSearching,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .height(54.dp)
-                            .testTag("discover_search_submit_btn")
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (isSearching) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                        } else {
-                            Icon(Icons.Outlined.Search, contentDescription = strings.discoverSearchHint)
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = {
+                                Text(
+                                    text = strings.discoverSearchHint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(Icons.Outlined.Search, contentDescription = null)
+                            },
+                            trailingIcon = {
+                                if (searchQuery.isNotBlank()) {
+                                    IconButton(
+                                        onClick = {
+                                            searchQuery = ""
+                                            onSearchMetadata("")
+                                        },
+                                        modifier = Modifier.testTag("discover_search_clear_btn")
+                                    ) {
+                                        Icon(Icons.Outlined.Clear, contentDescription = strings.cancel)
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    if (searchQuery.isNotBlank()) onSearchMetadata(searchQuery.trim())
+                                }
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(searchFocusRequester)
+                                .testTag("discover_search_input")
+                        )
+                        Button(
+                            onClick = {
+                                if (searchQuery.isNotBlank()) onSearchMetadata(searchQuery.trim())
+                            },
+                            enabled = searchQuery.isNotBlank() && !isSearching,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .height(54.dp)
+                                .testTag("discover_search_submit_btn")
+                        ) {
+                            if (isSearching) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(Icons.Outlined.Search, contentDescription = strings.discoverSearchHint)
+                            }
                         }
                     }
                 }
@@ -424,8 +462,11 @@ fun DiscoverScreen(
                             item = item,
                             isTracked = item.id in trackedIds ||
                                 mediaLibrary.any { it.title.equals(item.title, ignoreCase = true) },
+                            isInCompare = item.id in compareQueueIds,
+                            compareQueueCount = compareQueueCount,
                             onOpen = { onOpenMedia(item) },
                             onAddToLibrary = { onAddToLibrary(item) },
+                            onToggleCompare = { onToggleCompare(item) },
                             onScanComments = { onScanComments(item.title, "", item.imdbId) },
                             modifier = Modifier.padding(horizontal = 16.dp)
                         )
@@ -470,20 +511,15 @@ fun DiscoverScreen(
                 }
             }
 
-            // Unified Collapsible 2-Tab Watch Assistant ("Karar Asistanı": Ne İzlesem? | Hangisini İzlesem?)
+            // Collapsible "What Should I Watch?" ("Ne İzlesem?") Mood Recommender Card
             item(key = "discover_decision_assistant") {
                 val knownMedia = remember(catalog.rows, mediaLibrary) {
                     mediaLibrary + catalog.rows.flatMap { it.items }
                 }
                 DecisionAssistantCard(
                     knownMedia = knownMedia,
-                    allComments = allComments,
                     moodState = moodRecState,
-                    compareState = compareState,
                     onSelectMood = onSelectMood,
-                    onCompareTitles = onCompareTitles,
-                    onClearComparison = onClearComparison,
-                    onOpenMedia = onOpenMedia,
                     onOpenMediaByTitle = onOpenMediaByTitle,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
@@ -526,8 +562,11 @@ fun DiscoverScreen(
                                 FeaturedHeroCard(
                                     item = hero,
                                     isTracked = hero.id in trackedIds,
+                                    isInCompare = hero.id in compareQueueIds,
+                                    compareQueueCount = compareQueueCount,
                                     onOpenDetail = { onOpenMedia(hero) },
                                     onAddToLibrary = { onAddToLibrary(hero) },
+                                    onToggleCompare = { onToggleCompare(hero) },
                                     onScanComments = {
                                         onScanComments(hero.title, hero.lastEpisodeLabel.orEmpty(), hero.imdbId)
                                     }
@@ -593,7 +632,10 @@ fun DiscoverScreen(
                         row = row,
                         language = language,
                         trackedIds = trackedIds,
+                        compareQueueIds = compareQueueIds,
+                        compareQueueCount = compareQueueCount,
                         onAddToLibrary = onAddToLibrary,
+                        onToggleCompare = onToggleCompare,
                         onOpenMedia = onOpenMedia
                     )
                 }
@@ -603,555 +645,4 @@ fun DiscoverScreen(
     }
 }
 
-@Composable
-private fun DiscoverCatalogRail(
-    row: DiscoverRow,
-    language: AppLanguage,
-    trackedIds: Set<String>,
-    onAddToLibrary: (MediaItemEntity) -> Unit,
-    onOpenMedia: (MediaItemEntity) -> Unit
-) {
-    val title = if (language == AppLanguage.TR) row.titleTr else row.titleEn
-    val icon = if (row.provider == DiscoverProvider.CINEMETA) {
-        Icons.Outlined.LocalFireDepartment
-    } else {
-        Icons.Outlined.AutoAwesome
-    }
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        DiscoverRowHeader(
-            icon = icon,
-            title = title,
-            provider = row.provider,
-            count = row.items.size
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            items(row.items, key = { "${row.id}_${it.id}" }) { media ->
-                DiscoverPosterTile(
-                    item = media,
-                    isTracked = media.id in trackedIds,
-                    onAdd = { onAddToLibrary(media) },
-                    onOpen = { onOpenMedia(media) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DiscoverRowHeader(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    provider: DiscoverProvider,
-    count: Int
-) {
-    val accent = if (provider == DiscoverProvider.CINEMETA) {
-        MaterialTheme.colorScheme.secondary
-    } else {
-        MaterialTheme.colorScheme.primary
-    }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Surface(
-                shape = RoundedCornerShape(7.dp),
-                color = accent.copy(alpha = 0.14f)
-            ) {
-                Text(
-                    text = provider.label,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = accent,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                )
-            }
-        }
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(
-            text = "$count",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-@Composable
-private fun FeaturedHeroCard(
-    item: MediaItemEntity,
-    isTracked: Boolean,
-    onOpenDetail: () -> Unit,
-    onAddToLibrary: () -> Unit,
-    onScanComments: () -> Unit
-) {
-    val strings = LocalAppStrings.current
-    Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(258.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .clickable(onClick = onOpenDetail)
-            .testTag("discover_hero_card")
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            PosterAsyncImage(
-                url = item.posterUrl,
-                contentDescription = item.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color.Black.copy(alpha = 0.22f),
-                            0.42f to Color.Black.copy(alpha = 0.48f),
-                            0.75f to Color.Black.copy(alpha = 0.84f),
-                            1.0f to Color.Black.copy(alpha = 0.96f)
-                        )
-                    )
-            )
-
-            // Top badges
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp)
-                    .align(Alignment.TopStart),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.secondary
-                ) {
-                    Text(
-                        text = strings.discoverFeaturedBadge,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSecondary,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                    )
-                }
-
-                item.rating?.let { rating ->
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color.Black.copy(alpha = 0.7f)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Outlined.Star,
-                                contentDescription = null,
-                                tint = Color(0xFFFFC25C),
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "%.1f".format(rating),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Bottom title + summary + actions
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomStart)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = listOf(item.year, item.genresCsv).filter { it.isNotBlank() }.joinToString(" • "),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.8f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (item.summary.isNotBlank()) {
-                    Text(
-                        text = item.summary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.88f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Button(
-                        onClick = onScanComments,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("discover_hero_scan_btn")
-                    ) {
-                        Icon(
-                            Icons.Outlined.Forum,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(strings.scanComments)
-                    }
-
-                    FilledTonalButton(
-                        onClick = onAddToLibrary,
-                        enabled = !isTracked,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("discover_hero_add_btn")
-                    ) {
-                        Icon(
-                            imageVector = if (isTracked) Icons.Outlined.Check else Icons.Outlined.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(if (isTracked) strings.discoverAdded else strings.addMedia)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AiringTodayCard(
-    item: AiringTodayItem,
-    onClick: () -> Unit
-) {
-    val strings = LocalAppStrings.current
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
-            .width(220.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .testTag("airing_today_${item.id}")
-    ) {
-        Row(
-            modifier = Modifier.padding(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            PosterAsyncImage(
-                url = item.posterUrl,
-                contentDescription = item.showTitle,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(width = 54.dp, height = 78.dp)
-                    .clip(RoundedCornerShape(10.dp))
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer
-                ) {
-                    Text(
-                        text = item.episodeCode,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-                Text(
-                    text = item.showTitle,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = item.episodeTitle.ifBlank { item.networkName },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = strings.viewComments,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DiscoverPosterTile(
-    item: MediaItemEntity,
-    isTracked: Boolean,
-    onAdd: () -> Unit,
-    onOpen: () -> Unit
-) {
-    val strings = LocalAppStrings.current
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
-            .width(146.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onOpen)
-            .testTag("discover_tile_${item.id}")
-    ) {
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(2f / 3f)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            ) {
-                PosterAsyncImage(
-                    url = item.posterUrl,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-                item.rating?.let { r ->
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Black.copy(alpha = 0.72f),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Outlined.Star,
-                                contentDescription = null,
-                                tint = Color(0xFFFFC25C),
-                                modifier = Modifier.size(11.dp)
-                            )
-                            Spacer(modifier = Modifier.width(2.dp))
-                            Text(
-                                text = "%.1f".format(r),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
-                            )
-                        }
-                    }
-                }
-                IconButton(
-                    onClick = onAdd,
-                    enabled = !isTracked,
-                    modifier = Modifier.align(Alignment.TopEnd)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isTracked) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.65f)
-                    ) {
-                        Icon(
-                            imageVector = if (isTracked) Icons.Outlined.Check else Icons.Outlined.Add,
-                            contentDescription = if (isTracked) strings.discoverAdded else strings.addMedia,
-                            tint = Color.White,
-                            modifier = Modifier
-                                .padding(5.dp)
-                                .size(16.dp)
-                        )
-                    }
-                }
-            }
-            Column(modifier = Modifier.padding(10.dp)) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${item.year.ifBlank { item.mediaType }} • ${strings.viewComments}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DiscoverSearchResultCard(
-    item: MediaItemEntity,
-    isTracked: Boolean,
-    onOpen: () -> Unit,
-    onAddToLibrary: () -> Unit,
-    onScanComments: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val strings = LocalAppStrings.current
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onOpen)
-            .testTag("discover_search_result_${item.id}")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            if (item.posterUrl.isNotBlank()) {
-                AsyncImage(
-                    model = item.posterUrl,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(width = 52.dp, height = 74.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(width = 52.dp, height = 74.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Movie,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = buildList {
-                            add(item.mediaType)
-                            if (item.year.isNotBlank()) add(item.year)
-                        }.joinToString(" • "),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    item.rating?.let { r ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Outlined.Star,
-                                contentDescription = null,
-                                tint = Color(0xFFFFC25C),
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(modifier = Modifier.width(2.dp))
-                            Text(
-                                text = "%.1f".format(r),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.secondary
-                            )
-                        }
-                    }
-                }
-                if (item.genresCsv.isNotBlank()) {
-                    Text(
-                        text = item.genresCsv,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            IconButton(
-                onClick = onScanComments,
-                modifier = Modifier.testTag("discover_search_scan_${item.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Forum,
-                    contentDescription = strings.scanComments,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            IconButton(
-                onClick = onAddToLibrary,
-                enabled = !isTracked,
-                modifier = Modifier.testTag("discover_search_add_${item.id}")
-            ) {
-                Icon(
-                    imageVector = if (isTracked) Icons.Outlined.Check else Icons.Outlined.Add,
-                    contentDescription = if (isTracked) strings.discoverAdded else strings.addMedia,
-                    tint = if (isTracked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface
-                )
-            }
-        }
-    }
-}
 

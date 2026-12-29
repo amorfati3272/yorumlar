@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
@@ -250,8 +251,9 @@ fun CommentCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(2.dp))
 
+            // Author (left) + Unified Media Title / Reveal Pill (top-right, same placement & size across Featured, For You, and Random)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -263,21 +265,78 @@ fun CommentCard(
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
                 )
-                if (!hideMediaTitleInitially && comment.mediaTitle.isNotBlank()) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = comment.mediaTitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+
+                if (comment.mediaTitle.isNotBlank()) {
+                    if (!showMediaTitle) {
+                        Surface(
+                            onClick = { locallyRevealed = true },
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .widthIn(max = 190.dp)
+                                .testTag("reveal_media_btn_${comment.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Visibility,
+                                    contentDescription = strings.revealMediaButton,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = strings.revealMediaButton,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            onClick = { onOpenMediaTitle?.invoke(comment.mediaTitle) },
+                            enabled = onOpenMediaTitle != null,
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .widthIn(max = 190.dp)
+                                .testTag("open_revealed_media_${comment.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Movie,
+                                    contentDescription = comment.mediaTitle,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = comment.mediaTitle,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(2.dp))
 
             // Comment Body with Spoiler Blur-to-Reveal Gate
             if (comment.hasSpoiler && !spoilerRevealed) {
@@ -342,150 +401,85 @@ fun CommentCard(
                         }
                     }
                 )
-                if (hasBodyOverflow || bodyExpanded) {
-                    Surface(
-                        onClick = { bodyExpanded = !bodyExpanded },
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Transparent,
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("comment_read_more_${comment.id}")
+                val showTranslateAction = canOfferTranslate && onTranslateComment != null
+                val showReadMoreAction = hasBodyOverflow || bodyExpanded
+                if (showTranslateAction || showReadMoreAction) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            contentAlignment = Alignment.CenterStart,
-                            modifier = Modifier.padding(end = 10.dp)
-                        ) {
-                            Text(
-                                text = if (bodyExpanded) strings.showLess else strings.readMore,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Action pills row: "Which Show/Movie?" + "Translate to TR"
-            val hasRevealRow = hideMediaTitleInitially && comment.mediaTitle.isNotBlank()
-            val hasTranslateRow = canOfferTranslate && onTranslateComment != null && spoilerRevealed
-            if (hasRevealRow || hasTranslateRow) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (hasRevealRow) {
-                        if (!showMediaTitle) {
+                        if (showTranslateAction) {
+                            val hasTranslation = comment.translatedContentTr.isNotBlank()
                             Surface(
-                                onClick = { locallyRevealed = true },
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+                                onClick = {
+                                    if (hasTranslation) {
+                                        showTranslation = !showTranslation
+                                    } else if (!isTranslating) {
+                                        onTranslateComment?.invoke(comment)
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.Transparent,
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("reveal_media_btn_${comment.id}")
+                                    .testTag("translate_comment_btn_${comment.id}")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Visibility,
-                                        contentDescription = strings.revealMediaButton,
-                                        tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                                    if (isTranslating) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        Text(
+                                            text = strings.translatingComment,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Translate,
+                                            contentDescription = strings.translateToTurkish,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = when {
+                                                !hasTranslation -> strings.translateToTurkish
+                                                showTranslation -> strings.showOriginalText
+                                                else -> strings.showTranslatedText
+                                            },
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        if (showReadMoreAction) {
+                            Surface(
+                                onClick = { bodyExpanded = !bodyExpanded },
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color.Transparent,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("comment_read_more_${comment.id}")
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 8.dp)
+                                ) {
                                     Text(
-                                        text = strings.revealMediaButton,
+                                        text = if (bodyExpanded) strings.showLess else strings.readMore,
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        } else {
-                            Surface(
-                                onClick = { onOpenMediaTitle?.invoke(comment.mediaTitle) },
-                                enabled = onOpenMediaTitle != null,
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)),
-                                modifier = Modifier
-                                    .weight(1f, fill = false)
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("open_revealed_media_${comment.id}")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Movie,
-                                        contentDescription = comment.mediaTitle,
-                                        tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = comment.mediaTitle,
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (hasTranslateRow) {
-                        val hasTranslation = comment.translatedContentTr.isNotBlank()
-                        Surface(
-                            onClick = {
-                                if (hasTranslation) {
-                                    showTranslation = !showTranslation
-                                } else if (!isTranslating) {
-                                    onTranslateComment?.invoke(comment)
-                                }
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("translate_comment_btn_${comment.id}")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                if (isTranslating) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(14.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                    Text(
-                                        text = strings.translatingComment,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Translate,
-                                        contentDescription = strings.translateToTurkish,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = when {
-                                            !hasTranslation -> strings.translateToTurkish
-                                            showTranslation -> strings.showOriginalText
-                                            else -> strings.showTranslatedText
-                                        },
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = MaterialTheme.colorScheme.primary,
                                         maxLines = 1
                                     )

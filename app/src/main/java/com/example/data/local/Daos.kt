@@ -33,6 +33,12 @@ interface ScrapingTargetDao {
     @Query("UPDATE scraping_targets SET isEnabled = :enabled WHERE id IN (:ids)")
     suspend fun setEnabledForIds(ids: List<String>, enabled: Boolean)
 
+    @Query("UPDATE scraping_targets SET isEnabled = 1")
+    suspend fun enableAllTargets()
+
+    @Query("UPDATE scraping_targets SET isEnabled = CASE WHEN sourceGroup = 'COMMUNITY' THEN CASE WHEN id IN ('trakt', 'letterboxd') THEN 1 ELSE 0 END ELSE 1 END WHERE isCustom = 0")
+    suspend fun applyTraktLetterboxdCommunityDefaults()
+
     @Query("UPDATE scraping_targets SET isEnabled = 0 WHERE (protectionType = 'CLOUDFLARE' OR status = 'CLOUDFLARE') AND hasValidCfCookie = 0")
     suspend fun disableUnverifiedCloudflare()
 

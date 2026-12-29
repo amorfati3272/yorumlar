@@ -22,15 +22,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -41,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -51,6 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.network.CloudflareChallengeTask
@@ -65,14 +72,20 @@ import org.json.JSONTokener
 fun CloudflareChallengeSheet(
     task: CloudflareChallengeTask,
     onCleared: (task: CloudflareChallengeTask, renderedHtml: String?, finalUrl: String?) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    queuePosition: Int? = null,
+    queueTotal: Int? = null,
+    onSkip: (() -> Unit)? = null,
+    onMarkDoneManually: (() -> Unit)? = null
 ) {
     val strings = LocalAppStrings.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var showWebView by remember(task.targetId) { mutableStateOf(false) }
-    var webViewRef by remember(task.targetId) { mutableStateOf<WebView?>(null) }
-    var hasNotifiedCleared by remember(task.targetId) { mutableStateOf(false) }
-    var pageLoadedOnce by remember(task.targetId) { mutableStateOf(false) }
+    val isQueueMode = queuePosition != null && queueTotal != null && queueTotal > 1
+
+    var showWebView by remember(task.targetId, task.challengeUrl) { mutableStateOf(false) }
+    var webViewRef by remember(task.targetId, task.challengeUrl) { mutableStateOf<WebView?>(null) }
+    var hasNotifiedCleared by remember(task.targetId, task.challengeUrl) { mutableStateOf(false) }
+    var pageLoadedOnce by remember(task.targetId, task.challengeUrl) { mutableStateOf(false) }
 
     fun finishWithDomCapture(wv: WebView?) {
         if (hasNotifiedCleared) return
@@ -92,6 +105,14 @@ fun CloudflareChallengeSheet(
         }
     }
 
+    // Auto-reveal WebView after a short delay if interactive verification (e.g. Turnstile checkbox) is needed
+    LaunchedEffect(task.targetId, task.challengeUrl) {
+        delay(3200)
+        if (!hasNotifiedCleared) {
+            showWebView = true
+        }
+    }
+
     LaunchedEffect(task.targetId, task.challengeUrl) {
         delay(1400)
         while (!hasNotifiedCleared) {
@@ -106,10 +127,12 @@ fun CloudflareChallengeSheet(
                         text.contains("güvenlik doğrulaması") ||
                         text.contains("checking your browser") ||
                         text.contains("turnstile") ||
+                        text.contains("verify you are human") ||
+                        text.contains("attention required") ||
                         text.contains("challenge") ||
                         text == "\"||\"" ||
                         text == "null"
-                    if (!stillChallenge && (hasCfCookie || text.length > 120)) {
+                    if (!stillChallenge && (hasCfCookie || text.length > 140)) {
                         finishWithDomCapture(wv)
                     }
                 }
@@ -118,7 +141,7 @@ fun CloudflareChallengeSheet(
         }
     }
 
-    DisposableEffect(task.targetId) {
+    DisposableEffect(task.targetId, task.challengeUrl) {
         onDispose {
             webViewRef?.stopLoading()
             webViewRef?.destroy()
@@ -136,10 +159,38 @@ fun CloudflareChallengeSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(540.dp)
+                .height(560.dp)
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 16.dp)
         ) {
+            if (isQueueMode && queuePosition != null && queueTotal != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${strings.verificationTaskProgressLabel} $queuePosition / $queueTotal",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "${((queuePosition.toFloat() / queueTotal.toFloat()) * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { (queuePosition.toFloat() / queueTotal.toFloat()).coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -147,12 +198,15 @@ fun CloudflareChallengeSheet(
             ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.weight(1f, fill = false)
                 ) {
                     Text(
                         text = "${task.targetName} • ${task.domain}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
@@ -183,49 +237,51 @@ fun CloudflareChallengeSheet(
                     .clip(RoundedCornerShape(18.dp))
                     .background(MaterialTheme.colorScheme.background)
             ) {
-                AndroidView(
-                    factory = { context ->
-                        WebView(context).apply {
-                            val cookieManager = CookieManager.getInstance()
-                            cookieManager.setAcceptCookie(true)
-                            cookieManager.setAcceptThirdPartyCookies(this, true)
+                key(task.targetId, task.challengeUrl) {
+                    AndroidView(
+                        factory = { context ->
+                            WebView(context).apply {
+                                val cookieManager = CookieManager.getInstance()
+                                cookieManager.setAcceptCookie(true)
+                                cookieManager.setAcceptThirdPartyCookies(this, true)
 
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.userAgentString = CloudflareCookieStore.USER_AGENT
-                            settings.useWideViewPort = true
-                            settings.loadWithOverviewMode = true
-                            settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.userAgentString = CloudflareCookieStore.USER_AGENT
+                                settings.useWideViewPort = true
+                                settings.loadWithOverviewMode = true
+                                settings.cacheMode = WebSettings.LOAD_DEFAULT
 
-                            webChromeClient = WebChromeClient()
-                            webViewClient = object : WebViewClient() {
-                                override fun shouldOverrideUrlLoading(
-                                    view: WebView?,
-                                    request: WebResourceRequest?
-                                ): Boolean = false
+                                webChromeClient = WebChromeClient()
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?
+                                    ): Boolean = false
 
-                                override fun onPageStarted(
-                                    view: WebView?,
-                                    url: String?,
-                                    favicon: Bitmap?
-                                ) {
-                                    super.onPageStarted(view, url, favicon)
+                                    override fun onPageStarted(
+                                        view: WebView?,
+                                        url: String?,
+                                        favicon: Bitmap?
+                                    ) {
+                                        super.onPageStarted(view, url, favicon)
+                                    }
+
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        super.onPageFinished(view, url)
+                                        pageLoadedOnce = true
+                                        CookieManager.getInstance().flush()
+                                    }
                                 }
-
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    super.onPageFinished(view, url)
-                                    pageLoadedOnce = true
-                                    CookieManager.getInstance().flush()
-                                }
+                                loadUrl(task.challengeUrl)
+                                webViewRef = this
                             }
-                            loadUrl(task.challengeUrl)
-                            webViewRef = this
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .alpha(if (showWebView) 1f else 0f)
-                )
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .alpha(if (showWebView) 1f else 0f)
+                    )
+                }
 
                 androidx.compose.animation.AnimatedVisibility(
                     visible = !showWebView,
@@ -280,17 +336,54 @@ fun CloudflareChallengeSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (showWebView) strings.cfManualHint else "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f)
-                )
                 TextButton(
                     onClick = onDismiss,
                     modifier = Modifier.testTag("cloudflare_dismiss_button")
                 ) {
-                    Text(strings.cfCancel)
+                    Text(if (isQueueMode) strings.verificationTaskStop else strings.cfCancel)
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (showWebView && onMarkDoneManually != null) {
+                        FilledTonalButton(
+                            onClick = {
+                                hasNotifiedCleared = true
+                                CookieManager.getInstance().flush()
+                                onMarkDoneManually()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("cloudflare_mark_done_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(strings.verificationTaskMarkDone, maxLines = 1)
+                        }
+                    }
+                    if (isQueueMode && onSkip != null) {
+                        TextButton(
+                            onClick = onSkip,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("cloudflare_skip_button")
+                        ) {
+                            Text(strings.verificationTaskSkip)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Outlined.SkipNext,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
         }

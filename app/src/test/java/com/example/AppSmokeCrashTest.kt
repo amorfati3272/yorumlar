@@ -80,15 +80,23 @@ class AppSmokeCrashTest {
 
         composeRule.waitForIdle()
 
-        // Navigate to Discover and expand Decision Assistant + switch tabs
-        composeRule.onNodeWithTag("nav_discover").performClick()
-        composeRule.waitForIdle()
+        // App starts on Discover (swapped with Feed) and has no Settings shortcut button
+        composeRule.onNodeWithTag("discover_catalogs_settings_btn").assertDoesNotExist()
         composeRule.onNodeWithTag("decision_assistant_toggle").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("assistant_tab_compare").performClick()
+
+        // Navigate to Feed (now 2nd tab) and verify Featured -> For You -> Random modes
+        composeRule.onNodeWithTag("nav_dashboard").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("feed_mode_HIGHLIGHTS").assertExists()
+        composeRule.onNodeWithTag("feed_mode_FOR_YOU").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("feed_mode_DISCOVER").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("feed_mode_HIGHLIGHTS").performClick()
         composeRule.waitForIdle()
 
-        // Navigate to Library and switch through Media / Saved Comments / Stats
+        // Navigate to Library, switch tabs, and test 2-option Add Menu -> Compare Dock
         composeRule.onNodeWithTag("nav_library").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("library_tab_saved_comments").performClick()
@@ -97,16 +105,52 @@ class AppSmokeCrashTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("library_tab_media").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("library_media_grid")
+            .performScrollToNode(hasTestTag("media_card_tt0903747"))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("media_card_menu_tt0903747").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("add_menu_toggle_compare").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("compare_dock_clear_btn").performClick()
+        composeRule.waitForIdle()
 
-        // Navigate to Game
+        // Navigate to Game Hub, open each game tile, then navigate back to Hub
         composeRule.onNodeWithTag("nav_game").performClick()
         composeRule.waitForIdle()
+        listOf(
+            "game_hub_tile_HIGHER_LOWER",
+            "game_hub_tile_DAILY_FIVE",
+            "game_hub_tile_YEAR_DUEL",
+            "game_hub_tile_CLUE_LADDER",
+            "game_hub_tile_RATING_GUESSER"
+        ).forEach { tileTag ->
+            composeRule.onNodeWithTag("game_screen_list")
+                .performScrollToNode(hasTestTag(tileTag))
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag(tileTag).performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("game_back_to_hub_btn").performClick()
+            composeRule.waitForIdle()
+        }
 
-        // Navigate to Settings and switch Sites / General + toggle Light/Dark theme
+        // Navigate to Settings: verify no "All" scraper chip (only Sites & Community), Verification Tasks card moved to General tab & Cinemeta is default active catalog
         composeRule.onNodeWithTag("nav_settings").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("source_group_chip_ALL").assertDoesNotExist()
+        composeRule.onNodeWithTag("source_group_chip_STREAMING").assertExists()
+        composeRule.onNodeWithTag("source_group_chip_COMMUNITY").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_verification_tasks_card").assertDoesNotExist()
         composeRule.onNodeWithTag("settings_tab_general").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_verification_tasks_card").assertExists()
+        composeRule.onNodeWithTag("settings_start_verification_tasks_btn").assertExists()
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("settings_active_catalogs_header"))
+        composeRule.onNodeWithTag("settings_active_catalogs_header").assertExists()
+        composeRule.onNodeWithTag("active_catalog_chip_cinemeta_top_series").assertExists()
+        composeRule.onNodeWithTag("active_catalog_chip_cinemeta_top_movies").assertExists()
         composeRule.onNodeWithTag("settings_list")
             .performScrollToNode(hasTestTag("theme_chip_light"))
         composeRule.onNodeWithTag("theme_chip_light").performClick()
@@ -114,8 +158,18 @@ class AppSmokeCrashTest {
         composeRule.onNodeWithTag("theme_chip_dark").performClick()
         composeRule.waitForIdle()
 
-        // Back to Dashboard
-        composeRule.onNodeWithTag("nav_dashboard").performClick()
+        // Verify community scraper defaults: only trakt & letterboxd enabled
+        runBlocking {
+            val communityTargets = db.scrapingTargetDao().getAllOnce()
+                .filter { it.sourceGroup == "COMMUNITY" }
+            val enabledCommunityIds = communityTargets.filter { it.isEnabled }.map { it.id }.toSet()
+            assert(enabledCommunityIds == setOf("trakt", "letterboxd")) {
+                "Expected only trakt & letterboxd enabled in COMMUNITY, got: $enabledCommunityIds"
+            }
+        }
+
+        // Back to Discover
+        composeRule.onNodeWithTag("nav_discover").performClick()
         composeRule.waitForIdle()
     }
 }

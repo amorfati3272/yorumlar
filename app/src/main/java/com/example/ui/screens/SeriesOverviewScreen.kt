@@ -59,26 +59,31 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.local.AggregatedCommentEntity
 import com.example.data.local.MediaItemEntity
 import com.example.data.local.SourceGroups
 import com.example.data.network.CloudflareChallengeTask
 import com.example.data.network.SeasonInfo
 import com.example.data.network.SeriesDetailData
+import com.example.data.network.resolveMetahubBackdropUrl
 import com.example.i18n.LocalAppStrings
 import com.example.ui.components.CinemaEmptyStateCard
 import com.example.ui.components.CloudflarePendingStrip
 import com.example.ui.components.CommentCard
 import com.example.ui.components.LiveScanProgressCard
+import com.example.ui.components.MediaAddActionMenu
 import com.example.ui.components.PosterAsyncImage
 import com.example.ui.theme.StatusCloudflare
 import com.example.ui.viewmodel.AiAnalysisUiState
@@ -89,6 +94,8 @@ fun SeriesOverviewScreen(
     detail: SeriesDetailData?,
     isLoadingDetail: Boolean,
     isTracked: Boolean,
+    isInCompare: Boolean = false,
+    compareQueueCount: Int = 0,
     allComments: List<AggregatedCommentEntity>,
     isScanning: Boolean,
     scanProgress: ScanProgress? = null,
@@ -98,6 +105,7 @@ fun SeriesOverviewScreen(
     pendingCloudflareTasks: List<CloudflareChallengeTask>,
     onBack: () -> Unit,
     onToggleLibrary: (MediaItemEntity) -> Unit,
+    onToggleCompare: (MediaItemEntity) -> Unit = {},
     onSelectSeason: (Int) -> Unit,
     onScanSeriesComments: (title: String, imdbId: String?) -> Unit,
     onAnalyzeComments: (List<AggregatedCommentEntity>) -> Unit,
@@ -175,30 +183,68 @@ fun SeriesOverviewScreen(
             contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Cinematic Full-Bleed Hero Header
+            // Cinematic Full-Bleed Hero Banner Background (TV Shows & Movies)
             item {
+                val primaryHeroUrl = detail.backdropUrl
+                    .ifBlank { resolveMetahubBackdropUrl(media.imdbId) }
+                var heroBackdropFailed by remember(primaryHeroUrl) { mutableStateOf(false) }
+                val useWidescreenBanner = primaryHeroUrl.isNotBlank() && !heroBackdropFailed
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(300.dp)
+                        .height(312.dp)
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 ) {
-                    PosterAsyncImage(
-                        url = media.posterUrl,
-                        contentDescription = media.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    if (useWidescreenBanner) {
+                        val context = LocalContext.current
+                        val heroRequest = remember(primaryHeroUrl) {
+                            ImageRequest.Builder(context)
+                                .data(primaryHeroUrl)
+                                .crossfade(300)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = heroRequest,
+                            contentDescription = media.title,
+                            contentScale = ContentScale.Crop,
+                            onError = { heroBackdropFailed = true },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else if (media.posterUrl.isNotBlank()) {
+                        PosterAsyncImage(
+                            url = media.posterUrl,
+                            contentDescription = media.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .blur(14.dp)
+                        )
+                    }
+                    // Subtle side & top/bottom cinematic scrim for crisp readability
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
                                     colors = listOf(
-                                        Color.Black.copy(alpha = 0.55f),
-                                        Color.Black.copy(alpha = 0.35f),
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
+                                        Color.Black.copy(alpha = 0.58f),
+                                        Color.Black.copy(alpha = 0.16f),
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.86f),
                                         MaterialTheme.colorScheme.background
+                                    )
+                                )
+                            )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.45f),
+                                        Color.Transparent,
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.25f)
                                     )
                                 )
                             )
@@ -230,25 +276,38 @@ fun SeriesOverviewScreen(
                             }
                         }
 
-                        IconButton(
-                            onClick = { onToggleLibrary(media) },
-                            modifier = Modifier.testTag("series_bookmark_button")
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (isTracked) {
-                                    MaterialTheme.colorScheme.secondary
-                                } else {
-                                    Color.Black.copy(alpha = 0.55f)
-                                }
+                        var addMenuExpanded by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton(
+                                onClick = { addMenuExpanded = true },
+                                modifier = Modifier.testTag("series_bookmark_button")
                             ) {
-                                Icon(
-                                    imageVector = if (isTracked) Icons.Outlined.BookmarkAdded else Icons.Outlined.BookmarkAdd,
-                                    contentDescription = if (isTracked) strings.discoverAdded else strings.addMedia,
-                                    tint = if (isTracked) MaterialTheme.colorScheme.onSecondary else Color.White,
-                                    modifier = Modifier.padding(8.dp)
-                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isTracked || isInCompare) {
+                                        MaterialTheme.colorScheme.secondary
+                                    } else {
+                                        Color.Black.copy(alpha = 0.55f)
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = if (isTracked) Icons.Outlined.BookmarkAdded else Icons.Outlined.BookmarkAdd,
+                                        contentDescription = if (isTracked) strings.discoverAdded else strings.addMedia,
+                                        tint = if (isTracked || isInCompare) MaterialTheme.colorScheme.onSecondary else Color.White,
+                                        modifier = Modifier.padding(8.dp)
+                                    )
+                                }
                             }
+                            MediaAddActionMenu(
+                                expanded = addMenuExpanded,
+                                isTracked = isTracked,
+                                isInCompare = isInCompare,
+                                compareCount = compareQueueCount,
+                                onDismiss = { addMenuExpanded = false },
+                                onToggleLibrary = { onToggleLibrary(media) },
+                                onToggleCompare = { onToggleCompare(media) },
+                                allowRemoveFromLibrary = true
+                            )
                         }
                     }
 
@@ -262,11 +321,11 @@ fun SeriesOverviewScreen(
                         verticalAlignment = Alignment.Bottom
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceContainer,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
-                                .width(96.dp)
+                                .width(84.dp)
                                 .aspectRatio(2f / 3f)
                         ) {
                             if (media.posterUrl.isNotBlank()) {
@@ -786,243 +845,3 @@ fun SeriesOverviewScreen(
     }
 }
 
-@Composable
-private fun SeriesTabPill(
-    selected: Boolean,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-        modifier = modifier
-            .defaultMinSize(minHeight = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                ),
-                color = if (selected) {
-                    MaterialTheme.colorScheme.onSecondaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun SeasonCardRow(
-    season: SeasonInfo,
-    fallbackPoster: String,
-    commentCount: Int,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val strings = LocalAppStrings.current
-    val image = season.imageUrl.ifBlank { fallbackPoster }
-    val yearSpan = remember(season.premiereDate, season.endDate) {
-        val start = season.premiereDate.take(4)
-        val end = season.endDate.take(4)
-        when {
-            start.isBlank() -> ""
-            end.isBlank() || start == end -> start
-            else -> "$start–$end"
-        }
-    }
-
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
-            .testTag("season_card_${season.number}")
-    ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.size(width = 62.dp, height = 88.dp)
-            ) {
-                if (image.isNotBlank()) {
-                    AsyncImage(
-                        model = image,
-                        contentDescription = "${strings.seasonLabel} ${season.number}",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = "S${season.number}",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = if (season.name.isNotBlank()) {
-                            "${strings.seasonLabel} ${season.number} • ${season.name}"
-                        } else {
-                            "${strings.seasonLabel} ${season.number}"
-                        },
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                }
-
-                val sub = listOfNotNull(
-                    if (season.episodeCount > 0) "${season.episodeCount} ${strings.episodesCountFormat}" else null,
-                    yearSpan.takeIf { it.isNotBlank() }
-                ).joinToString(" • ")
-
-                if (sub.isNotBlank()) {
-                    Text(
-                        text = sub,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                }
-
-                if (season.summary.isNotBlank()) {
-                    Text(
-                        text = season.summary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                if (commentCount > 0) {
-                    Text(
-                        text = "$commentCount ${strings.commentsFound}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-
-            Icon(
-                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp)
-            )
-        }
-    }
-}
-
-private data class SeriesTopicDef(
-    val key: String,
-    val labelTr: String,
-    val labelEn: String,
-    val keywords: List<String>
-)
-
-private data class ExtractedTopic(
-    val key: String,
-    val label: String,
-    val count: Int
-)
-
-private val SERIES_TOPIC_DEFS = listOf(
-    SeriesTopicDef(
-        key = "final",
-        labelTr = "#Final",
-        labelEn = "#Ending",
-        keywords = listOf("final", "ending", "sonu", "son sahne", "bitiş", "bitis", "cliffhanger", "twist", "ters köşe", "ters kose")
-    ),
-    SeriesTopicDef(
-        key = "acting",
-        labelTr = "#Oyunculuk",
-        labelEn = "#Acting",
-        keywords = listOf("oyunculuk", "oyuncu", "performans", "cast", "acting", "actor", "actress", "performance", "karakter", "character")
-    ),
-    SeriesTopicDef(
-        key = "writing",
-        labelTr = "#Senaryo",
-        labelEn = "#Writing",
-        keywords = listOf("senaryo", "yazım", "yazim", "diyalog", "hikaye", "kurgu", "writing", "script", "story", "plot", "dialogue")
-    ),
-    SeriesTopicDef(
-        key = "pacing",
-        labelTr = "#Tempo",
-        labelEn = "#Pacing",
-        keywords = listOf("tempo", "akıcı", "akici", "sürükleyici", "surukleyici", "sıkıcı", "sikici", "yavaş", "yavas", "pacing", "slow", "boring", "binge", "gripping")
-    ),
-    SeriesTopicDef(
-        key = "visuals",
-        labelTr = "#Atmosfer",
-        labelEn = "#Visuals",
-        keywords = listOf("atmosfer", "görüntü", "goruntu", "sinematografi", "çekim", "cekim", "efekt", "cgi", "cinematography", "visual", "atmosphere")
-    ),
-    SeriesTopicDef(
-        key = "music",
-        labelTr = "#Müzik",
-        labelEn = "#Score",
-        keywords = listOf("müzik", "muzik", "soundtrack", "şarkı", "sarki", "score", "music", "ost")
-    ),
-    SeriesTopicDef(
-        key = "humor",
-        labelTr = "#Mizah",
-        labelEn = "#Humor",
-        keywords = listOf("komik", "mizah", "güldür", "guldur", "espri", "kahkaha", "funny", "hilarious", "comedy", "humor")
-    ),
-    SeriesTopicDef(
-        key = "emotion",
-        labelTr = "#Duygu",
-        labelEn = "#Emotion",
-        keywords = listOf("duygusal", "ağla", "agla", "hüzün", "huzun", "dokunaklı", "emotional", "cried", "heartbreaking", "moving")
-    )
-)
-
-private fun extractSeriesTopics(
-    comments: List<AggregatedCommentEntity>,
-    isTurkish: Boolean
-): List<ExtractedTopic> {
-    if (comments.isEmpty()) return emptyList()
-    return SERIES_TOPIC_DEFS.mapNotNull { def ->
-        val count = comments.count { c ->
-            val text = "${c.content} ${c.translatedContentTr.orEmpty()}"
-            def.keywords.any { kw -> text.contains(kw, ignoreCase = true) }
-        }
-        if (count > 0) {
-            ExtractedTopic(
-                key = def.key,
-                label = if (isTurkish) def.labelTr else def.labelEn,
-                count = count
-            )
-        } else {
-            null
-        }
-    }.sortedByDescending { it.count }
-}

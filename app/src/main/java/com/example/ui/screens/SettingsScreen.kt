@@ -112,6 +112,7 @@ fun SettingsScreen(
     onSetAllTargetsEnabled: (List<String>, Boolean) -> Unit,
     onCheckAllDomains: () -> Unit,
     onSolveCloudflare: (ScrapingTargetEntity) -> Unit,
+    onStartVerificationTasks: (List<ScrapingTargetEntity>) -> Unit,
     onAddCustomTarget: (name: String, domain: String, searchPath: String, sourceGroup: String) -> Unit,
     onUpdateTargetDomain: (id: String, newDomain: String) -> Unit,
     onDeleteTarget: (String) -> Unit,
@@ -121,7 +122,7 @@ fun SettingsScreen(
     onSetCheckIntervalHours: (Int) -> Unit,
     onSetLanguage: (AppLanguage) -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
-    onSaveApiKeys: (trakt: String, omdb: String) -> Unit,
+    onSaveApiKeys: (tmdb: String, tvdb: String, omdb: String, trakt: String) -> Unit,
     onSendTestNotification: () -> Unit,
     onClearFeed: () -> Unit,
     modifier: Modifier = Modifier
@@ -139,7 +140,7 @@ fun SettingsScreen(
     }
 
     var sourceSearch by remember { mutableStateOf("") }
-    var selectedGroup by remember { mutableStateOf("ALL") }
+    var selectedGroup by rememberSaveable { mutableStateOf(SourceGroups.STREAMING) }
     var selectedCategory by remember { mutableStateOf("ALL") }
     var selectedProtection by remember { mutableStateOf("ALL") }
     var filterMenuExpanded by remember { mutableStateOf(false) }
@@ -147,8 +148,10 @@ fun SettingsScreen(
     var editingDomainTarget by remember { mutableStateOf<ScrapingTargetEntity?>(null) }
     var showClearFeedDialog by remember { mutableStateOf(false) }
 
-    var traktInput by remember(preferences.traktClientId) { mutableStateOf(preferences.traktClientId) }
+    var tmdbInput by remember(preferences.tmdbApiKey) { mutableStateOf(preferences.tmdbApiKey) }
+    var tvdbInput by remember(preferences.tvdbApiKey) { mutableStateOf(preferences.tvdbApiKey) }
     var omdbInput by remember(preferences.omdbApiKey) { mutableStateOf(preferences.omdbApiKey) }
+    var traktInput by remember(preferences.traktClientId) { mutableStateOf(preferences.traktClientId) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -162,7 +165,10 @@ fun SettingsScreen(
     }
 
     val enabledCount = remember(targets) {
-        targets.count { it.isEnabled && !it.requiresCloudflareVerification() }
+        targets.count { it.isEnabled }
+    }
+    val pendingVerificationTargets = remember(targets) {
+        targets.filter { it.isEnabled && it.requiresCloudflareVerification() }
     }
     val streamingCount = remember(targets) { targets.count { it.sourceGroup == SourceGroups.STREAMING } }
     val communityCount = remember(targets) { targets.count { it.sourceGroup == SourceGroups.COMMUNITY } }
@@ -183,26 +189,19 @@ fun SettingsScreen(
                 t.protectionType.equals(selectedProtection, ignoreCase = true) ||
                 t.status.equals(selectedProtection, ignoreCase = true)
             searchOk && groupOk && catOk && protOk
-        }
+        }.sortedWith(
+            compareByDescending<ScrapingTargetEntity> { it.isEnabled && !it.requiresCloudflareVerification() }
+                .thenByDescending { it.isEnabled }
+                .thenBy { it.name.lowercase() }
+        )
     }
 
-    val readyFilteredTargets = remember(filteredTargets) {
-        filteredTargets.filterNot { it.requiresCloudflareVerification() }
-    }
-    val allReadySelected = remember(readyFilteredTargets) {
-        readyFilteredTargets.isNotEmpty() && readyFilteredTargets.all { it.isEnabled }
+    val allFilteredSelected = remember(filteredTargets) {
+        filteredTargets.isNotEmpty() && filteredTargets.all { it.isEnabled }
     }
 
     val groupedDisplay = remember(filteredTargets, selectedGroup) {
-        if (selectedGroup == "ALL") {
-            listOf(
-                SourceGroups.STREAMING to filteredTargets.filter { it.sourceGroup == SourceGroups.STREAMING },
-                SourceGroups.COMMUNITY to filteredTargets.filter { it.sourceGroup == SourceGroups.COMMUNITY },
-                SourceGroups.CUSTOM to filteredTargets.filter { it.sourceGroup == SourceGroups.CUSTOM }
-            ).filter { it.second.isNotEmpty() }
-        } else {
-            listOf(selectedGroup to filteredTargets)
-        }
+        listOf(selectedGroup to filteredTargets)
     }
 
     Box(
@@ -407,14 +406,15 @@ fun SettingsScreen(
                     }
                 }
 
-                // Group Filter Pills
+                // Group Filter Pills: strictly Sites & Community (Custom shown only if user saved custom links)
                 item {
-                    val groups = listOf(
-                        "ALL" to "${strings.groupAll} (${targets.size})",
-                        SourceGroups.STREAMING to "${strings.groupStreaming} ($streamingCount)",
-                        SourceGroups.COMMUNITY to "${strings.groupCommunity} ($communityCount)",
-                        SourceGroups.CUSTOM to "${strings.groupCustom}${if (customCount > 0) " ($customCount)" else ""}"
-                    )
+                    val groups = buildList {
+                        add(SourceGroups.STREAMING to "${strings.groupStreaming} ($streamingCount)")
+                        add(SourceGroups.COMMUNITY to "${strings.groupCommunity} ($communityCount)")
+                        if (customCount > 0) {
+                            add(SourceGroups.CUSTOM to "${strings.groupCustom} ($customCount)")
+                        }
+                    }
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -512,15 +512,15 @@ fun SettingsScreen(
                             }
                         }
 
-                        // Select All / Deselect All bar for currently filtered ready sources
+                        // Select All / Deselect All bar for currently filtered sources
                         Surface(
                             onClick = {
                                 onSetAllTargetsEnabled(
                                     filteredTargets.map { it.id },
-                                    !allReadySelected
+                                    !allFilteredSelected
                                 )
                             },
-                            enabled = readyFilteredTargets.isNotEmpty(),
+                            enabled = filteredTargets.isNotEmpty(),
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceContainer,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -538,20 +538,20 @@ fun SettingsScreen(
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
-                                        imageVector = if (allReadySelected) Icons.Outlined.RemoveDone else Icons.Outlined.DoneAll,
+                                        imageVector = if (allFilteredSelected) Icons.Outlined.RemoveDone else Icons.Outlined.DoneAll,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.secondary,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = if (allReadySelected) strings.deselectAllSources else strings.selectAllSources,
+                                        text = if (allFilteredSelected) strings.deselectAllSources else strings.selectAllSources,
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                                 Text(
-                                    text = "${readyFilteredTargets.count { it.isEnabled }}/${readyFilteredTargets.size} ${strings.activeCountSuffix}",
+                                    text = "${filteredTargets.count { it.isEnabled }}/${filteredTargets.size} ${strings.activeCountSuffix}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -623,294 +623,34 @@ fun SettingsScreen(
                     }
                 }
             } else {
-                // === GENERAL SETTINGS & DISCOVER CATALOGS (Unified Visual Language) ===
-                item {
-                    Text(
-                        text = strings.settingsTabGeneral,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                    )
-                }
-
-                // 1. Discover Catalogs (Cinemeta & Nuvio multi-select)
-                item {
-                    val isTr = preferences.language == AppLanguage.TR
-                    val allCatalogIds = remember { DiscoverCatalogRegistry.allOptions.map { it.id }.toSet() }
-                    val allCatalogsSelected = preferences.enabledDiscoverCatalogs.containsAll(allCatalogIds)
-                    val cinemetaOptions = remember {
-                        DiscoverCatalogRegistry.allOptions.filter { it.provider == DiscoverProvider.CINEMETA }
-                    }
-                    val nuvioOptions = remember {
-                        DiscoverCatalogRegistry.allOptions.filter { it.provider == DiscoverProvider.NUVIO }
-                    }
-
-                    SettingsSectionCard(
-                        icon = Icons.Outlined.Explore,
-                        iconTint = MaterialTheme.colorScheme.secondary,
-                        title = strings.discoverCatalogsTitle,
-                        subtitle = strings.discoverCatalogsDesc,
-                        trailing = {
-                            TextButton(
-                                onClick = {
-                                    if (allCatalogsSelected) {
-                                        onSetDiscoverCatalogs(DiscoverCatalogRegistry.defaultEnabledIds)
-                                    } else {
-                                        onSetDiscoverCatalogs(allCatalogIds)
-                                    }
-                                },
-                                modifier = Modifier.testTag("settings_discover_select_all")
-                            ) {
-                                Text(
-                                    text = if (allCatalogsSelected) strings.deselectAllSources else strings.selectAllSources,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.secondary
-                                )
-                            }
-                        }
-                    ) {
-                        Text(
-                            text = "Cinemeta",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            cinemetaOptions.forEach { option ->
-                                val selected = option.id in preferences.enabledDiscoverCatalogs
-                                CatalogMultiSelectPill(
-                                    label = if (isTr) option.titleTr else option.titleEn,
-                                    selected = selected,
-                                    onClick = { onToggleDiscoverCatalog(option.id) },
-                                    testTag = "catalog_chip_${option.id}"
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                        Text(
-                            text = "Nuvio",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            nuvioOptions.forEach { option ->
-                                val selected = option.id in preferences.enabledDiscoverCatalogs
-                                CatalogMultiSelectPill(
-                                    label = if (isTr) option.titleTr else option.titleEn,
-                                    selected = selected,
-                                    onClick = { onToggleDiscoverCatalog(option.id) },
-                                    testTag = "catalog_chip_${option.id}"
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 2. Language & Appearance (unified segmented controls!)
-                item {
-                    SettingsSectionCard(
-                        icon = Icons.Outlined.Language,
-                        iconTint = MaterialTheme.colorScheme.secondary,
-                        title = strings.languageLabel,
-                        subtitle = "${strings.themeModeLabel} • ${preferences.language.displayName}"
-                    ) {
-                        SettingsSegmentedBar(
-                            options = listOf(
-                                SegmentOption(AppLanguage.TR.code, "Türkçe", null, "lang_chip_tr"),
-                                SegmentOption(AppLanguage.EN.code, "English", null, "lang_chip_en")
-                            ),
-                            selectedKey = preferences.language.code,
-                            onSelect = { code ->
-                                onSetLanguage(if (code == AppLanguage.EN.code) AppLanguage.EN else AppLanguage.TR)
-                            }
-                        )
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Outlined.Palette,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = strings.themeModeLabel,
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                        }
-
-                        SettingsSegmentedBar(
-                            options = listOf(
-                                SegmentOption(ThemeMode.DARK.name, strings.themeDark, null, "theme_chip_dark"),
-                                SegmentOption(ThemeMode.LIGHT.name, strings.themeLight, null, "theme_chip_light"),
-                                SegmentOption(ThemeMode.SYSTEM.name, strings.themeSystem, null, "theme_chip_system")
-                            ),
-                            selectedKey = preferences.themeMode.name,
-                            onSelect = { name ->
-                                onSetThemeMode(runCatching { ThemeMode.valueOf(name) }.getOrDefault(ThemeMode.DARK))
-                            }
-                        )
-                    }
-                }
-
-                // 3. Notifications & Check Interval (unified segmented control!)
-                item {
-                    SettingsSectionCard(
-                        icon = Icons.Outlined.NotificationsActive,
-                        iconTint = MaterialTheme.colorScheme.secondary,
-                        title = strings.notificationsTitle,
-                        subtitle = strings.notificationsDesc,
-                        trailing = {
-                            Switch(
-                                checked = preferences.notificationsEnabled,
-                                onCheckedChange = { wantEnable ->
-                                    if (wantEnable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                        !NotificationHelper.hasNotificationPermission(context)
-                                    ) {
-                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    } else {
-                                        onSetNotificationsEnabled(wantEnable)
-                                    }
-                                },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = MaterialTheme.colorScheme.onSecondary,
-                                    checkedTrackColor = MaterialTheme.colorScheme.secondary
-                                ),
-                                modifier = Modifier.testTag("notifications_toggle_switch")
-                            )
-                        }
-                    ) {
-                        Text(
-                            text = strings.checkIntervalLabel,
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
-                        )
-                        SettingsSegmentedBar(
-                            options = listOf(
-                                SegmentOption("1", strings.hours1, null, "interval_chip_1"),
-                                SegmentOption("6", strings.hours6, null, "interval_chip_6"),
-                                SegmentOption("12", strings.hours12, null, "interval_chip_12"),
-                                SegmentOption("24", strings.hours24, null, "interval_chip_24")
-                            ),
-                            selectedKey = preferences.checkIntervalHours.toString(),
-                            onSelect = { hoursStr -> hoursStr.toIntOrNull()?.let(onSetCheckIntervalHours) }
-                        )
-
-                        OutlinedButton(
-                            onClick = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                    !NotificationHelper.hasNotificationPermission(context)
-                                ) {
-                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    onSendTestNotification()
-                                }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("test_notification_button")
-                        ) {
-                            Text(strings.testNotification, fontWeight = FontWeight.Medium)
-                        }
-                    }
-                }
-
-                // 4. Optional API Keys (Trakt / OMDb)
-                item {
-                    SettingsSectionCard(
-                        icon = Icons.Outlined.Key,
-                        iconTint = MaterialTheme.colorScheme.secondary,
-                        title = strings.optionalKeysTitle,
-                        subtitle = strings.optionalKeysDesc
-                    ) {
-                        OutlinedTextField(
-                            value = traktInput,
-                            onValueChange = { traktInput = it },
-                            label = { Text(strings.traktClientIdHint) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = omdbInput,
-                            onValueChange = { omdbInput = it },
-                            label = { Text(strings.omdbKeyHint) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Button(
-                            onClick = { onSaveApiKeys(traktInput, omdbInput) },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.secondary,
-                                contentColor = MaterialTheme.colorScheme.onSecondary
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                        ) {
-                            Text(strings.saveKeys, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-
-                // 5. Clear Feed / Data Management Card
-                item {
-                    SettingsSectionCard(
-                        icon = Icons.Outlined.DeleteSweep,
-                        iconTint = MaterialTheme.colorScheme.error,
-                        borderColor = MaterialTheme.colorScheme.error.copy(alpha = 0.35f),
-                        title = strings.clearFeedTitle,
-                        subtitle = strings.clearFeedDesc,
-                        trailing = {
-                            Text(
-                                text = "$commentCount ${strings.commentsFound}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    ) {
-                        OutlinedButton(
-                            onClick = { showClearFeedDialog = true },
-                            enabled = commentCount > 0,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(
-                                1.dp,
-                                if (commentCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("settings_clear_feed_button")
-                        ) {
-                            Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "${strings.clearFeedButton}${if (commentCount > 0) " ($commentCount)" else ""}",
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
+                settingsGeneralSection(
+                    strings = strings,
+                    preferences = preferences,
+                    targets = targets,
+                    pendingVerificationTargets = pendingVerificationTargets,
+                    commentCount = commentCount,
+                    tmdbInput = tmdbInput,
+                    onTmdbInputChange = { tmdbInput = it },
+                    tvdbInput = tvdbInput,
+                    onTvdbInputChange = { tvdbInput = it },
+                    omdbInput = omdbInput,
+                    onOmdbInputChange = { omdbInput = it },
+                    traktInput = traktInput,
+                    onTraktInputChange = { traktInput = it },
+                    onStartVerificationTasks = onStartVerificationTasks,
+                    onToggleDiscoverCatalog = onToggleDiscoverCatalog,
+                    onSetDiscoverCatalogs = onSetDiscoverCatalogs,
+                    onSetLanguage = onSetLanguage,
+                    onSetThemeMode = onSetThemeMode,
+                    onSetNotificationsEnabled = onSetNotificationsEnabled,
+                    onSetCheckIntervalHours = onSetCheckIntervalHours,
+                    onSendTestNotification = onSendTestNotification,
+                    onRequestNotificationPermission = {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    },
+                    onSaveApiKeys = onSaveApiKeys,
+                    onOpenClearFeedDialog = { showClearFeedDialog = true }
+                )
             }
         }
     }
@@ -965,206 +705,3 @@ fun SettingsScreen(
     }
 }
 
-private data class SegmentOption(
-    val key: String,
-    val label: String,
-    val icon: ImageVector? = null,
-    val testTag: String? = null
-)
-
-@Composable
-private fun SettingsSegmentedBar(
-    options: List<SegmentOption>,
-    selectedKey: String,
-    onSelect: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            options.forEach { option ->
-                val isSelected = option.key == selectedKey
-                Surface(
-                    onClick = { onSelect(option.key) },
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 48.dp)
-                        .let { mod -> option.testTag?.let { mod.testTag(it) } ?: mod }
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (option.icon != null) {
-                            Icon(
-                                imageVector = option.icon,
-                                contentDescription = null,
-                                tint = if (isSelected) {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                        }
-                        Text(
-                            text = option.label,
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                            ),
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SettingsSectionCard(
-    icon: ImageVector,
-    iconTint: Color,
-    title: String,
-    subtitle: String,
-    borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
-    trailing: (@Composable () -> Unit)? = null,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, borderColor),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = iconTint.copy(alpha = 0.14f),
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = iconTint,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (subtitle.isNotBlank()) {
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-                if (trailing != null) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    trailing()
-                }
-            }
-            content()
-        }
-    }
-}
-
-@Composable
-private fun CatalogMultiSelectPill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    testTag: String
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.secondaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        },
-        border = BorderStroke(
-            1.dp,
-            if (selected) MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant
-        ),
-        modifier = Modifier
-            .defaultMinSize(minHeight = 48.dp)
-            .testTag(testTag)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (selected) {
-                Icon(
-                    imageVector = Icons.Outlined.Check,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(15.dp)
-                )
-            }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                ),
-                color = if (selected) {
-                    MaterialTheme.colorScheme.onSecondaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1
-            )
-        }
-    }
-}

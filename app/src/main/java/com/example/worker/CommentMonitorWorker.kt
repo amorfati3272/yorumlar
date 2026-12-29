@@ -40,6 +40,7 @@ class CommentMonitorWorker(
                 episodeLabel = media.lastEpisodeLabel.orEmpty(),
                 targets = targets,
                 traktClientId = prefs.traktClientId,
+                tmdbApiKey = prefs.tmdbApiKey,
                 imdbId = media.imdbId
             )
             if (result.comments.isNotEmpty()) {

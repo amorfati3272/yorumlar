@@ -13,31 +13,43 @@ object CloudflareCookieStore {
     const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
+    private val cookieLock = Any()
+
     private val webViewCookieJar = object : CookieJar {
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-            val manager = runCatching { CookieManager.getInstance() }.getOrNull() ?: return
-            val urlString = url.toString()
-            cookies.forEach { cookie ->
-                manager.setCookie(urlString, cookie.toString())
+            synchronized(cookieLock) {
+                runCatching {
+                    val manager = CookieManager.getInstance() ?: return
+                    val urlString = url.toString()
+                    cookies.forEach { cookie ->
+                        manager.setCookie(urlString, cookie.toString())
+                    }
+                    manager.flush()
+                }
             }
-            manager.flush()
         }
 
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
-            val manager = runCatching { CookieManager.getInstance() }.getOrNull() ?: return emptyList()
-            val rawHeader = manager.getCookie(url.toString()) ?: return emptyList()
-            return rawHeader.split(";").mapNotNull { part ->
-                val trimmed = part.trim()
-                val eqIndex = trimmed.indexOf('=')
-                if (eqIndex <= 0) return@mapNotNull null
-                val name = trimmed.substring(0, eqIndex).trim()
-                val value = trimmed.substring(eqIndex + 1).trim()
-                Cookie.Builder()
-                    .name(name)
-                    .value(value)
-                    .domain(url.host)
-                    .path("/")
-                    .build()
+            return synchronized(cookieLock) {
+                runCatching {
+                    val manager = CookieManager.getInstance() ?: return@runCatching emptyList()
+                    val rawHeader = manager.getCookie(url.toString()) ?: return@runCatching emptyList()
+                    rawHeader.split(";").mapNotNull { part ->
+                        val trimmed = part.trim()
+                        val eqIndex = trimmed.indexOf('=')
+                        if (eqIndex <= 0) return@mapNotNull null
+                        val name = trimmed.substring(0, eqIndex).trim()
+                        val value = trimmed.substring(eqIndex + 1).trim()
+                        runCatching {
+                            Cookie.Builder()
+                                .name(name)
+                                .value(value)
+                                .domain(url.host)
+                                .path("/")
+                                .build()
+                        }.getOrNull()
+                    }
+                }.getOrDefault(emptyList())
             }
         }
     }
@@ -56,6 +68,11 @@ object CloudflareCookieStore {
             .addInterceptor { chain ->
                 val orig = chain.request()
                 val builder = orig.newBuilder()
+                val isJsonReq = orig.header("Accept")?.contains("application/json", ignoreCase = true) == true ||
+                    orig.url.encodedPath.endsWith(".json") ||
+                    orig.url.host.startsWith("api.") ||
+                    orig.url.host.startsWith("graphql.") ||
+                    orig.url.host.startsWith("caching.graphql.")
                 if (orig.header("User-Agent") == null) {
                     builder.header("User-Agent", USER_AGENT)
                 }
@@ -67,6 +84,12 @@ object CloudflareCookieStore {
                 }
                 if (orig.header("Accept-Language") == null) {
                     builder.header("Accept-Language", "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7")
+                }
+                if (!isJsonReq) {
+                    if (orig.header("Sec-Fetch-Dest") == null) builder.header("Sec-Fetch-Dest", "document")
+                    if (orig.header("Sec-Fetch-Mode") == null) builder.header("Sec-Fetch-Mode", "navigate")
+                    if (orig.header("Sec-Fetch-Site") == null) builder.header("Sec-Fetch-Site", "none")
+                    if (orig.header("Upgrade-Insecure-Requests") == null) builder.header("Upgrade-Insecure-Requests", "1")
                 }
                 chain.proceed(builder.build())
             }
@@ -86,6 +109,15 @@ object CloudflareCookieStore {
         val cfMitigated = headers["cf-mitigated"].orEmpty().lowercase()
         if (cfMitigated.contains("challenge")) return true
         val lowerBody = body.take(8000).lowercase()
+        if (statusCode == 202 && (
+                lowerBody.contains("awswaf") ||
+                    lowerBody.contains("challenge.js") ||
+                    lowerBody.contains("aws-waf") ||
+                    headers["x-amzn-waf-action"] != null
+                )
+        ) {
+            return true
+        }
         val hasChallengeMarkers = lowerBody.contains("just a moment") ||
             lowerBody.contains("cf-browser-verification") ||
             lowerBody.contains("challenge-platform") ||

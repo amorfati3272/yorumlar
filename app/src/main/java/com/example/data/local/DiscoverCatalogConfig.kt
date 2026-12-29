@@ -2,6 +2,8 @@ package com.example.data.local
 
 enum class DiscoverProvider(val label: String) {
     CINEMETA("Cinemeta"),
+    TRAKT("Trakt"),
+    LETTERBOXD("Letterboxd"),
     NUVIO("Nuvio")
 }
 
@@ -21,6 +23,12 @@ object DiscoverCatalogRegistry {
     const val CINEMETA_NEW_SERIES = "cinemeta_new_series"
     const val CINEMETA_NEW_MOVIES = "cinemeta_new_movies"
 
+    const val TRAKT_TRENDING_SHOWS = "trakt_trending_shows"
+    const val TRAKT_TRENDING_MOVIES = "trakt_trending_movies"
+
+    const val LETTERBOXD_POPULAR_FILMS = "letterboxd_popular_films"
+    const val LETTERBOXD_TOP_RATED = "letterboxd_top_rated"
+
     const val NUVIO_TRENDING = "nuvio_trending"
     const val NUVIO_AIRING_TODAY = "nuvio_airing_today"
     const val NUVIO_NETFLIX = "nuvio_netflix"
@@ -28,7 +36,7 @@ object DiscoverCatalogRegistry {
     const val NUVIO_SCIFI_THRILLER = "nuvio_scifi_thriller"
 
     val allOptions: List<DiscoverCatalogOption> = listOf(
-        // Cinemeta (Stremio v3-cinemeta.strem.io)
+        // Cinemeta (Default active)
         DiscoverCatalogOption(
             id = CINEMETA_TOP_SERIES,
             provider = DiscoverProvider.CINEMETA,
@@ -72,34 +80,66 @@ object DiscoverCatalogRegistry {
             defaultEnabled = false
         ),
 
-        // Nuvio (Trending, Streaming Networks, Airing, Genre Gems)
+        // Trakt (Optional)
+        DiscoverCatalogOption(
+            id = TRAKT_TRENDING_SHOWS,
+            provider = DiscoverProvider.TRAKT,
+            titleTr = "Trakt Trend Diziler",
+            titleEn = "Trakt Trending Shows",
+            defaultEnabled = false
+        ),
+        DiscoverCatalogOption(
+            id = TRAKT_TRENDING_MOVIES,
+            provider = DiscoverProvider.TRAKT,
+            titleTr = "Trakt Trend Filmler",
+            titleEn = "Trakt Trending Movies",
+            defaultEnabled = false
+        ),
+
+        // Letterboxd (Optional)
+        DiscoverCatalogOption(
+            id = LETTERBOXD_POPULAR_FILMS,
+            provider = DiscoverProvider.LETTERBOXD,
+            titleTr = "Letterboxd Popüler Filmler",
+            titleEn = "Letterboxd Popular Films",
+            defaultEnabled = false
+        ),
+        DiscoverCatalogOption(
+            id = LETTERBOXD_TOP_RATED,
+            provider = DiscoverProvider.LETTERBOXD,
+            titleTr = "Letterboxd En Çok Beğenilenler",
+            titleEn = "Letterboxd Top Rated",
+            defaultEnabled = false
+        ),
+
+        // Nuvio (Optional)
         DiscoverCatalogOption(
             id = NUVIO_TRENDING,
             provider = DiscoverProvider.NUVIO,
             titleTr = "Haftanın Trendleri",
             titleEn = "Trending This Week",
-            defaultEnabled = true
+            defaultEnabled = false
         ),
         DiscoverCatalogOption(
             id = NUVIO_AIRING_TODAY,
             provider = DiscoverProvider.NUVIO,
             titleTr = "Bugün Yayınlanan Bölümler",
             titleEn = "Airing Today",
-            defaultEnabled = true
+            defaultEnabled = false
         ),
         DiscoverCatalogOption(
             id = NUVIO_NETFLIX,
             provider = DiscoverProvider.NUVIO,
             titleTr = "Netflix Seçkisi",
             titleEn = "Netflix Picks",
-            defaultEnabled = true
+            defaultEnabled = false
         ),
         DiscoverCatalogOption(
             id = NUVIO_HBO_APPLE,
             provider = DiscoverProvider.NUVIO,
             titleTr = "HBO & Apple TV+",
             titleEn = "HBO & Apple TV+",
-            defaultEnabled = true
+            defaultEnabled = false
         ),
         DiscoverCatalogOption(
             id = NUVIO_SCIFI_THRILLER,

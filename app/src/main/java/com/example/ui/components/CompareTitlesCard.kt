@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,22 +19,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BookmarkAdd
+import androidx.compose.material.icons.outlined.BookmarkAdded
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CompareArrows
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.Movie
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,17 +48,15 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -69,54 +71,47 @@ import com.example.i18n.LocalAppStrings
 import com.example.ui.theme.SentimentPositive
 import com.example.ui.viewmodel.CompareUiState
 
+/**
+ * Full 2–5 title comparison sheet ("Which Should I Watch?").
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CompareTitlesCard(
+fun MultiCompareBottomSheet(
+    queue: List<MediaItemEntity>,
     availableMedia: List<MediaItemEntity>,
     allComments: List<AggregatedCommentEntity>,
     compareState: CompareUiState,
-    onCompare: (MediaItemEntity, MediaItemEntity) -> Unit,
-    onClear: () -> Unit,
+    onAddTitle: (MediaItemEntity) -> Unit,
+    onRemoveTitle: (String) -> Unit,
+    onCompare: () -> Unit,
+    onClearAll: () -> Unit,
     onOpenMedia: (MediaItemEntity) -> Unit,
-    initiallyExpanded: Boolean = false,
-    embedded: Boolean = false,
-    modifier: Modifier = Modifier
+    onDismiss: () -> Unit
 ) {
     val strings = LocalAppStrings.current
-    val distinctMedia = remember(availableMedia) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var showInlinePicker by remember { mutableStateOf(false) }
+    var pickerQuery by remember { mutableStateOf("") }
+
+    val distinctAvailable = remember(availableMedia, queue) {
+        val queuedIds = queue.map { it.id }.toSet()
+        val queuedTitles = queue.map { it.title.trim().lowercase() }.toSet()
         val seen = LinkedHashMap<String, MediaItemEntity>()
         availableMedia.forEach { item ->
             val key = item.imdbId?.lowercase()?.takeIf { it.isNotBlank() }
                 ?: "${item.title.trim().lowercase()}_${item.mediaType.lowercase()}"
-            if (key !in seen && item.title.isNotBlank()) {
+            if (key !in seen &&
+                item.title.isNotBlank() &&
+                item.id !in queuedIds &&
+                item.title.trim().lowercase() !in queuedTitles
+            ) {
                 seen[key] = item
             }
         }
         seen.values.toList()
     }
 
-    var expanded by rememberSaveable(initiallyExpanded) { mutableStateOf(initiallyExpanded || embedded) }
-    var selectedAId by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedBId by rememberSaveable { mutableStateOf<String?>(null) }
-    var pickerSlot by remember { mutableStateOf<Int?>(null) } // 1 or 2
-
-    LaunchedEffect(compareState) {
-        if (compareState !is CompareUiState.Idle) {
-            expanded = true
-        }
-    }
-
-    val selectedA = remember(selectedAId, distinctMedia) {
-        distinctMedia.find { it.id == selectedAId }
-    }
-    val selectedB = remember(selectedBId, distinctMedia) {
-        distinctMedia.find { it.id == selectedBId }
-    }
-
-    val isExpanded = if (embedded) true else expanded
-
-    fun sentimentRatioFor(media: MediaItemEntity?): Pair<Int, Int>? {
-        if (media == null) return null
+    fun sentimentRatioFor(media: MediaItemEntity): Pair<Int, Int>? {
         val candidates = listOf(media.title, media.originalTitle)
             .map { it.trim() }
             .filter { it.isNotBlank() }
@@ -132,629 +127,563 @@ fun CompareTitlesCard(
         return posPct to matched.size
     }
 
-    val outerShape = if (embedded) RoundedCornerShape(14.dp) else RoundedCornerShape(22.dp)
-    val outerColor = if (embedded) Color.Transparent else MaterialTheme.colorScheme.surfaceContainer
-    val outerBorder = if (embedded) null else BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.32f))
-
-    Surface(
-        shape = outerShape,
-        color = outerColor,
-        border = outerBorder,
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("compare_titles_card")
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
     ) {
-        Box(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(
-                    if (embedded) Modifier
-                    else Modifier.background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f),
-                                MaterialTheme.colorScheme.surfaceContainer
-                            )
-                        )
-                    )
-                )
+                .padding(horizontal = 16.dp)
+                .testTag("multi_compare_sheet"),
+            contentPadding = PaddingValues(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(if (embedded) 2.dp else 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (!embedded) {
-                    // Header Row (tappable to expand/collapse)
+            // Header
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { expanded = !expanded }
-                            .testTag("compare_titles_toggle"),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.CompareArrows,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .padding(7.dp)
-                                        .size(18.dp)
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = strings.compareTitle,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = strings.compareSubtitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
                         Icon(
-                            imageVector = if (isExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                            contentDescription = strings.compareTitle,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            imageVector = Icons.Outlined.CompareArrows,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
                         )
+                        Column {
+                            Text(
+                                text = "${strings.compareDockTitle} (${queue.size}/5)",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = strings.compareSubtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Outlined.Close, contentDescription = strings.cancel)
                     }
                 }
+            }
 
-                AnimatedVisibility(visible = isExpanded) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        // Two Picker Slots with VS Badge
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CompareSlotCard(
-                                item = selectedA,
-                                placeholder = strings.comparePickFirst,
-                                onClick = { pickerSlot = 1 },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("compare_slot_a")
-                            )
-
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f))
-                            ) {
-                                Text(
-                                    text = "VS",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                                )
+            // Selected Titles Horizontal Strip (2..5) + Add Slot
+            item {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(queue, key = { it.id }) { media ->
+                        CompareQueuedPosterChip(
+                            media = media,
+                            onRemove = { onRemoveTitle(media.id) },
+                            onOpen = {
+                                onDismiss()
+                                onOpenMedia(media)
                             }
-
-                            CompareSlotCard(
-                                item = selectedB,
-                                placeholder = strings.comparePickSecond,
-                                onClick = { pickerSlot = 2 },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("compare_slot_b")
-                            )
-                        }
-
-                        // Instant Metrics Strip when both are selected
-                        if (selectedA != null && selectedB != null) {
-                            val sentA = remember(selectedA, allComments) { sentimentRatioFor(selectedA) }
-                            val sentB = remember(selectedB, allComments) { sentimentRatioFor(selectedB) }
-
+                        )
+                    }
+                    if (queue.size < 5) {
+                        item(key = "add_more_slot") {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.fillMaxWidth()
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .width(88.dp)
+                                    .height(132.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { showInlinePicker = !showInlinePicker }
+                                    .testTag("compare_add_more_slot")
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    // IMDb comparison row
-                                    val ratingA = selectedA.rating
-                                    val ratingB = selectedB.rating
-                                    if (ratingA != null || ratingB != null) {
-                                        CompareMetricBarRow(
-                                            label = strings.compareRatingLabel,
-                                            leftText = ratingA?.let { "★ %.1f".format(it) } ?: "—",
-                                            rightText = ratingB?.let { "★ %.1f".format(it) } ?: "—",
-                                            leftValue = (ratingA ?: 0.0).toFloat(),
-                                            rightValue = (ratingB ?: 0.0).toFloat()
-                                        )
-                                    }
-
-                                    // Sentiment comparison row if either has scanned reviews
-                                    if (sentA != null || sentB != null) {
-                                        CompareMetricBarRow(
-                                            label = strings.compareSentimentLabel,
-                                            leftText = sentA?.let { "${it.first}% (${it.second})" } ?: "—",
-                                            rightText = sentB?.let { "${it.first}% (${it.second})" } ?: "—",
-                                            leftValue = (sentA?.first ?: 0).toFloat(),
-                                            rightValue = (sentB?.first ?: 0).toFloat()
-                                        )
-                                    }
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Button(
-                                    onClick = { onCompare(selectedA, selectedB) },
-                                    enabled = compareState !is CompareUiState.Loading && selectedA.id != selectedB.id,
-                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("compare_titles_submit_btn")
-                                ) {
-                                    if (compareState is CompareUiState.Loading) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 2.dp,
-                                            color = MaterialTheme.colorScheme.onPrimary
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(strings.compareLoading, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    } else {
-                                        Icon(
-                                            imageVector = Icons.Outlined.AutoAwesome,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(17.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(strings.compareActionButton, maxLines = 1)
-                                    }
-                                }
-
-                                IconButton(
-                                    onClick = {
-                                        selectedAId = null
-                                        selectedBId = null
-                                        onClear()
-                                    },
-                                    modifier = Modifier.testTag("compare_titles_reset_btn")
+                                        .fillMaxSize()
+                                        .padding(8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Refresh,
-                                        contentDescription = strings.compareReset
+                                        imageVector = Icons.Outlined.Add,
+                                        contentDescription = strings.compareAddTitleSlot,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = strings.compareAddTitleSlot,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2
                                     )
                                 }
                             }
                         }
+                    }
+                }
+            }
 
-                        // Comparison Result / Error
-                        when (compareState) {
-                            is CompareUiState.Error -> {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = "${strings.aiErrorPrefix}${compareState.message}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.padding(12.dp)
-                                    )
+            // Inline Searchable Picker to add up to 5 titles
+            if (showInlinePicker && queue.size < 5) {
+                item(key = "inline_picker_search") {
+                    OutlinedTextField(
+                        value = pickerQuery,
+                        onValueChange = { pickerQuery = it },
+                        placeholder = { Text(strings.compareSearchPlaceholder) },
+                        leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (pickerQuery.isNotBlank()) {
+                                IconButton(onClick = { pickerQuery = "" }) {
+                                    Icon(Icons.Outlined.Clear, contentDescription = strings.cancel)
                                 }
                             }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("compare_picker_search")
+                    )
+                }
 
-                            is CompareUiState.Success -> {
-                                val res = compareState.result
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+                val filteredChoices = distinctAvailable.filter { item ->
+                    val q = pickerQuery.trim()
+                    q.isBlank() ||
+                        item.title.contains(q, ignoreCase = true) ||
+                        item.originalTitle.contains(q, ignoreCase = true)
+                }.take(8)
+
+                items(filteredChoices, key = { "pick_${it.id}" }) { candidate ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                onAddTitle(candidate)
+                                if (queue.size + 1 >= 5) showInlinePicker = false
+                            }
+                            .testTag("compare_pick_${candidate.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (candidate.posterUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = candidate.posterUrl,
+                                    contentDescription = candidate.title,
+                                    contentScale = ContentScale.Crop,
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("compare_verdict_card")
+                                        .size(width = 36.dp, height = 52.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 36.dp, height = 52.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    Icon(Icons.Outlined.Movie, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = candidate.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val meta = listOfNotNull(
+                                    candidate.mediaType,
+                                    candidate.year.takeIf { it.isNotBlank() },
+                                    candidate.rating?.let { "★ %.1f".format(it) }
+                                ).joinToString(" • ")
+                                Text(
+                                    text = meta,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = strings.compareAddTitleSlot,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Instant Side-by-Side Metrics (IMDb + Viewer Sentiment) across 2..5 titles
+            if (queue.size >= 2) {
+                item(key = "multi_metrics") {
+                    val maxRating = queue.mapNotNull { it.rating }.maxOrNull() ?: 10.0
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "${strings.compareRatingLabel} & ${strings.compareSentimentLabel}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            queue.forEach { media ->
+                                val sent = sentimentRatioFor(media)
+                                val r = media.rating
+                                val isTopRating = r != null && r >= maxRating - 0.01
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = media.title,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (isTopRating) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = buildString {
+                                                append(r?.let { "★ %.1f".format(it) } ?: "—")
+                                                if (sent != null) append("  •  ${sent.first}% (${sent.second})")
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = if (isTopRating) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    ) {
+                                        val frac = ((r ?: 0.0) / 10.0).toFloat().coerceIn(0.05f, 1f)
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(frac)
+                                                .fillMaxHeight()
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(
+                                                    if (isTopRating) MaterialTheme.colorScheme.secondary
+                                                    else MaterialTheme.colorScheme.primary
+                                                )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Compare CTA Button
+                item(key = "compare_action_row") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = onCompare,
+                            enabled = compareState !is CompareUiState.Loading && queue.size >= 2,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("compare_titles_submit_btn")
+                        ) {
+                            if (compareState is CompareUiState.Loading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(strings.compareLoading, maxLines = 1)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.AutoAwesome,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("${strings.compareActionButton} (${queue.size})", maxLines = 1)
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                onClearAll()
+                                onDismiss()
+                            },
+                            modifier = Modifier.testTag("compare_titles_reset_btn")
+                        ) {
+                            Icon(Icons.Outlined.Clear, contentDescription = strings.compareReset)
+                        }
+                    }
+                }
+            } else {
+                item {
+                    Text(
+                        text = strings.compareDockNeedMore,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            // AI Comparison Verdict & Per-Title Cards (2..5)
+            when (compareState) {
+                is CompareUiState.Error -> {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "${strings.aiErrorPrefix}${compareState.message}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                }
+
+                is CompareUiState.Success -> {
+                    val res = compareState.result
+                    item(key = "compare_verdict_summary") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("compare_verdict_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = strings.compareVerdictTitle,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                                if (res.topPickTitle.isNotBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer
                                     ) {
                                         Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Outlined.AutoAwesome,
+                                                imageVector = Icons.Outlined.EmojiEvents,
                                                 contentDescription = null,
                                                 tint = MaterialTheme.colorScheme.secondary,
-                                                modifier = Modifier.size(16.dp)
+                                                modifier = Modifier.size(15.dp)
                                             )
                                             Text(
-                                                text = strings.compareVerdictTitle,
-                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = MaterialTheme.colorScheme.secondary
-                                            )
-                                        }
-                                        Text(
-                                            text = res.summaryVerdict,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            CompareSideSummaryColumn(
-                                                title = res.titleA,
-                                                bestFor = res.bestForA,
-                                                strengths = res.strengthsA,
-                                                accent = MaterialTheme.colorScheme.primary,
-                                                onClick = { selectedA?.let(onOpenMedia) },
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            CompareSideSummaryColumn(
-                                                title = res.titleB,
-                                                bestFor = res.bestForB,
-                                                strengths = res.strengthsB,
-                                                accent = MaterialTheme.colorScheme.secondary,
-                                                onClick = { selectedB?.let(onOpenMedia) },
-                                                modifier = Modifier.weight(1f)
+                                                text = "${strings.compareTopPickBadge}: ${res.topPickTitle}",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer
                                             )
                                         }
                                     }
                                 }
+                                Text(
+                                    text = res.summaryVerdict,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                             }
-
-                            else -> Unit
                         }
                     }
-                }
-            }
-        }
-    }
 
-    // Searchable Title Picker ModalBottomSheet
-    if (pickerSlot != null) {
-        var sheetQuery by remember { mutableStateOf("") }
-        val filteredChoices = remember(distinctMedia, sheetQuery, pickerSlot, selectedAId, selectedBId) {
-            val otherId = if (pickerSlot == 1) selectedBId else selectedAId
-            val q = sheetQuery.trim()
-            distinctMedia.filter { item ->
-                item.id != otherId && (
-                    q.isBlank() ||
-                        item.title.contains(q, ignoreCase = true) ||
-                        item.originalTitle.contains(q, ignoreCase = true)
-                    )
-            }
-        }
-        ModalBottomSheet(
-            onDismissRequest = { pickerSlot = null },
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = strings.comparePickerTitle,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
-                OutlinedTextField(
-                    value = sheetQuery,
-                    onValueChange = { sheetQuery = it },
-                    placeholder = { Text(strings.compareSearchPlaceholder) },
-                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (sheetQuery.isNotBlank()) {
-                            IconButton(onClick = { sheetQuery = "" }) {
-                                Icon(Icons.Outlined.Clear, contentDescription = strings.cancel)
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("compare_picker_search")
-                )
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(340.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 12.dp)
-                ) {
-                    items(filteredChoices, key = { it.id }) { item ->
+                    items(res.entries, key = { "entry_${it.title}" }) { entry ->
+                        val isTopPick = entry.title.equals(res.topPickTitle, ignoreCase = true)
+                        val matchedMedia = queue.firstOrNull { it.title.equals(entry.title, ignoreCase = true) }
+                        val accent = if (isTopPick) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceContainer,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            border = BorderStroke(
+                                width = if (isTopPick) 1.5.dp else 1.dp,
+                                color = accent.copy(alpha = if (isTopPick) 0.65f else 0.3f)
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .clickable {
-                                    if (pickerSlot == 1) {
-                                        selectedAId = item.id
-                                    } else {
-                                        selectedBId = item.id
+                                .clickable(enabled = matchedMedia != null) {
+                                    matchedMedia?.let {
+                                        onDismiss()
+                                        onOpenMedia(it)
                                     }
-                                    onClear()
-                                    pickerSlot = null
                                 }
-                                .testTag("compare_pick_${item.id}")
                         ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                if (item.posterUrl.isNotBlank()) {
-                                    AsyncImage(
-                                        model = item.posterUrl,
-                                        contentDescription = item.title,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(width = 40.dp, height = 58.dp)
-                                            .clip(RoundedCornerShape(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = entry.title,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = accent,
+                                        modifier = Modifier.weight(1f)
                                     )
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(width = 40.dp, height = 58.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(Icons.Outlined.Movie, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    if (isTopPick) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.EmojiEvents,
+                                            contentDescription = strings.compareTopPickBadge,
+                                            tint = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                     }
                                 }
-                                Column(modifier = Modifier.weight(1f)) {
+                                if (entry.bestFor.isNotBlank()) {
                                     Text(
-                                        text = item.title,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        text = "${strings.compareBestForPrefix} ${entry.bestFor}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
-                                    val sub = listOfNotNull(
-                                        item.mediaType,
-                                        item.year.takeIf { it.isNotBlank() },
-                                        item.rating?.let { "★ %.1f".format(it) }
-                                    ).joinToString(" • ")
+                                }
+                                entry.strengths.forEach { s ->
                                     Text(
-                                        text = sub,
+                                        text = "• $s",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        color = SentimentPositive
                                     )
                                 }
                             }
                         }
                     }
                 }
+
+                else -> Unit
             }
         }
     }
 }
 
 @Composable
-private fun CompareSlotCard(
-    item: MediaItemEntity?,
-    placeholder: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (item != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-            else MaterialTheme.colorScheme.outlineVariant
-        ),
-        modifier = modifier
-            .height(92.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-    ) {
-        if (item == null) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Add,
-                    contentDescription = placeholder,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = placeholder,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        } else {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (item.posterUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = item.posterUrl,
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .aspectRatio(2f / 3f)
-                            .clip(RoundedCornerShape(8.dp))
-                    )
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    item.rating?.let { r ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Star,
-                                contentDescription = null,
-                                tint = Color(0xFFFFC25C),
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = "%.1f".format(r),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CompareMetricBarRow(
-    label: String,
-    leftText: String,
-    rightText: String,
-    leftValue: Float,
-    rightValue: Float
-) {
-    val total = (leftValue + rightValue).coerceAtLeast(0.01f)
-    val leftFraction = (leftValue / total).coerceIn(0.15f, 0.85f)
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = leftText,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = rightText,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.secondary
-            )
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainer),
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(leftFraction)
-                    .fillMaxHeight()
-                    .background(MaterialTheme.colorScheme.primary)
-            )
-            Box(
-                modifier = Modifier
-                    .weight(1f - leftFraction)
-                    .fillMaxHeight()
-                    .background(MaterialTheme.colorScheme.secondary)
-            )
-        }
-    }
-}
-
-@Composable
-private fun CompareSideSummaryColumn(
-    title: String,
-    bestFor: String,
-    strengths: List<String>,
-    accent: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
+private fun CompareQueuedPosterChip(
+    media: MediaItemEntity,
+    onRemove: () -> Unit,
+    onOpen: () -> Unit
 ) {
     val strings = LocalAppStrings.current
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .width(88.dp)
+            .height(132.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onOpen)
     ) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = accent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+        Box(modifier = Modifier.fillMaxSize()) {
+            PosterAsyncImage(
+                url = media.posterUrl,
+                contentDescription = media.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
             )
-            if (bestFor.isNotBlank()) {
-                Text(
-                    text = "${strings.compareBestForPrefix} $bestFor",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                contentAlignment = Alignment.BottomStart
+            ) {
+                Column {
+                    Text(
+                        text = media.title,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    media.rating?.let { r ->
+                        Text(
+                            text = "★ %.1f".format(r),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFFFC25C)
+                        )
+                    }
+                }
             }
-            strengths.forEach { s ->
-                Text(
-                    text = "• $s",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SentimentPositive
-                )
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .testTag("compare_remove_${media.id}")
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.72f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = strings.cancel,
+                        tint = Color.White,
+                        modifier = Modifier
+                            .padding(4.dp)
+                            .size(14.dp)
+                    )
+                }
             }
         }
     }

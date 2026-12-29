@@ -132,7 +132,7 @@ fun DashboardScreen(
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
-    var feedMode by rememberSaveable { mutableStateOf("DISCOVER") } // DISCOVER, FOR_YOU, HIGHLIGHTS
+    var feedMode by rememberSaveable { mutableStateOf("HIGHLIGHTS") } // HIGHLIGHTS (Featured), FOR_YOU, DISCOVER (Random)
     var selectedGroup by remember { mutableStateOf("ALL") } // ALL, FAVORITES, STREAMING, COMMUNITY, CUSTOM
     var selectedSentiment by remember { mutableStateOf("ALL") }
     var selectedPlatform by remember { mutableStateOf("ALL") }
@@ -395,14 +395,14 @@ fun DashboardScreen(
                                 )
                             } else {
                                 Icon(
-                                    imageVector = if (feedMode == "FOR_YOU") Icons.Outlined.Refresh else Icons.Outlined.Shuffle,
-                                    contentDescription = strings.randomFeedButton,
+                                    imageVector = if (feedMode == "DISCOVER") Icons.Outlined.Shuffle else Icons.Outlined.Refresh,
+                                    contentDescription = if (feedMode == "DISCOVER") strings.randomFeedButton else strings.discoverRefresh,
                                     modifier = Modifier.size(17.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (feedMode == "FOR_YOU") strings.discoverRefresh else strings.randomFeedButton,
+                                text = if (feedMode == "DISCOVER") strings.randomFeedButton else strings.discoverRefresh,
                                 maxLines = 1
                             )
                         }
@@ -425,9 +425,9 @@ fun DashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         val modes = listOf(
-                            Triple("DISCOVER", strings.feedModeDiscover, Icons.Outlined.Shuffle),
+                            Triple("HIGHLIGHTS", strings.feedModeHighlights, Icons.Outlined.AutoAwesome),
                             Triple("FOR_YOU", strings.feedModeForYou, Icons.Outlined.Movie),
-                            Triple("HIGHLIGHTS", strings.feedModeHighlights, Icons.Outlined.AutoAwesome)
+                            Triple("DISCOVER", strings.feedModeDiscover, Icons.Outlined.Shuffle)
                         )
                         modes.forEach { (key, label, icon) ->
                             val selected = feedMode == key && searchQuery.isBlank()
@@ -603,85 +603,14 @@ fun DashboardScreen(
             // Active Focused Title Banner (shown when focused via Pulse or Discover scan)
             if (searchQuery.isNotBlank()) {
                 item(key = "focused_title_banner") {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = strings.feedFocusedTitleBanner,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Text(
-                                        text = searchQuery,
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onSearchQueryChange("") },
-                                    modifier = Modifier.testTag("dashboard_search_clear_btn")
-                                ) {
-                                    Icon(Icons.Outlined.Clear, contentDescription = strings.cancel)
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                FilledTonalButton(
-                                    onClick = { onOpenSeriesByTitle(searchQuery) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("dashboard_open_series_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Tv,
-                                        contentDescription = strings.openSeriesPage,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(strings.openSeriesPage, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                if (filteredComments.isNotEmpty()) {
-                                    OutlinedButton(
-                                        onClick = { onAnalyzeClick(filteredComments) },
-                                        enabled = aiState !is AiAnalysisUiState.Loading,
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier
-                                            .height(48.dp)
-                                            .testTag("dashboard_analyze_ai_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.AutoAwesome,
-                                            contentDescription = strings.analyzeSentiment,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(5.dp))
-                                        Text(
-                                            if (aiState is AiAnalysisUiState.Loading) "..." else strings.analyzeSentiment,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    FocusedTitleBanner(
+                        searchQuery = searchQuery,
+                        hasFilteredComments = filteredComments.isNotEmpty(),
+                        aiState = aiState,
+                        onClearSearch = { onSearchQueryChange("") },
+                        onOpenSeriesByTitle = onOpenSeriesByTitle,
+                        onAnalyzeClick = { onAnalyzeClick(filteredComments) }
+                    )
                 }
             }
 
@@ -700,52 +629,12 @@ fun DashboardScreen(
             // Status / Scan feedback banner + Compact Collapsible Cloudflare Strip
             if (!statusMessage.isNullOrBlank() || pendingCloudflareTasks.isNotEmpty()) {
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!statusMessage.isNullOrBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                            ) {
-                                Text(
-                                    text = statusMessage,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                                )
-                            }
-                        }
-
-                        if (pendingCloudflareTasks.isNotEmpty()) {
-                            CloudflarePendingStrip(
-                                tasks = pendingCloudflareTasks,
-                                onSolveTask = onSolveCloudflareTask
-                            )
-                        }
-
-                        val hitReports = lastScanReports.filter { it.commentCount > 0 }
-                        if (hitReports.isNotEmpty()) {
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                items(hitReports, key = { it.targetId }) { rep ->
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
-                                    ) {
-                                        Text(
-                                            text = "${rep.sourceName}: +${rep.commentCount}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    DashboardScanFeedbackStrip(
+                        statusMessage = statusMessage,
+                        pendingCloudflareTasks = pendingCloudflareTasks,
+                        lastScanReports = lastScanReports,
+                        onSolveCloudflareTask = onSolveCloudflareTask
+                    )
                 }
             }
 
@@ -835,130 +724,14 @@ fun DashboardScreen(
                     aiState is AiAnalysisUiState.Error ||
                     (searchQuery.isNotBlank() && (aiState is AiAnalysisUiState.Success || matchingSnapshot != null))
                 AnimatedVisibility(visible = showFeedAiCard) {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    Brush.linearGradient(
-                                        colors = listOf(
-                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
-                                            MaterialTheme.colorScheme.surfaceContainer
-                                        )
-                                    )
-                                )
-                                .padding(16.dp)
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.AutoAwesome,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.secondary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = strings.aiConsensusTitle,
-                                            style = MaterialTheme.typography.titleMedium
-                                        )
-                                    }
-                                    Text(
-                                        text = "${posCount}+  •  ${neuCount}~  •  ${negCount}-",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(8.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                                ) {
-                                    if (posCount > 0) {
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(posCount.toFloat() / analyzedTotal)
-                                                .fillMaxHeight()
-                                                .background(SentimentPositive)
-                                        )
-                                    }
-                                    if (neuCount > 0) {
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(neuCount.toFloat() / analyzedTotal)
-                                                .fillMaxHeight()
-                                                .background(SentimentNeutral)
-                                        )
-                                    }
-                                    if (negCount > 0) {
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(negCount.toFloat() / analyzedTotal)
-                                                .fillMaxHeight()
-                                                .background(SentimentNegative)
-                                        )
-                                    }
-                                }
-
-                                when (aiState) {
-                                    is AiAnalysisUiState.Loading -> {
-                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                                        Text(
-                                            text = strings.analyzingSentiment,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    is AiAnalysisUiState.Error -> {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.ErrorOutline,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = "${strings.aiErrorPrefix}${aiState.message}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.error
-                                            )
-                                        }
-                                    }
-                                    is AiAnalysisUiState.Success -> {
-                                        if (aiState.summary.isNotBlank()) {
-                                            Text(
-                                                text = aiState.summary,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                    }
-                                    AiAnalysisUiState.Idle -> {
-                                        matchingSnapshot?.consensusSummary?.takeIf { it.isNotBlank() }?.let {
-                                            Text(
-                                                text = it,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    FeedAiConsensusCard(
+                        aiState = aiState,
+                        matchingSnapshot = matchingSnapshot,
+                        posCount = posCount,
+                        neuCount = neuCount,
+                        negCount = negCount,
+                        analyzedTotal = analyzedTotal
+                    )
                 }
             }
 

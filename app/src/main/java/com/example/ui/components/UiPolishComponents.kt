@@ -161,33 +161,33 @@ fun DiscoverLoadingSkeleton(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         ShimmerBox(
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(22.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .height(240.dp)
+                .height(220.dp)
         )
         repeat(2) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ShimmerBox(
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .padding(horizontal = 16.dp)
-                        .width(160.dp)
-                        .height(18.dp)
+                        .width(150.dp)
+                        .height(16.dp)
                 )
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     userScrollEnabled = false
                 ) {
                     items(4) {
                         Column(
-                            modifier = Modifier.width(142.dp),
+                            modifier = Modifier.width(114.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             ShimmerBox(
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(2f / 3f)
@@ -196,7 +196,7 @@ fun DiscoverLoadingSkeleton(modifier: Modifier = Modifier) {
                                 shape = RoundedCornerShape(6.dp),
                                 modifier = Modifier
                                     .fillMaxWidth(0.8f)
-                                    .height(12.dp)
+                                    .height(11.dp)
                             )
                         }
                     }

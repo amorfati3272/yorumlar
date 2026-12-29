@@ -6,6 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,21 +24,15 @@ import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -51,8 +46,13 @@ import com.example.data.local.ThemeMode
 import com.example.i18n.AppLanguage
 import com.example.i18n.LocalAppStrings
 import com.example.i18n.stringsFor
+import com.example.ui.components.AdaptiveSideNavRail
 import com.example.ui.components.CloudflareChallengeSheet
+import com.example.ui.components.CompareFloatingDock
 import com.example.ui.components.CustomLinkSheet
+import com.example.ui.components.FloatingBottomNavPill
+import com.example.ui.components.MultiCompareBottomSheet
+import com.example.ui.components.NavDestinationItem
 import com.example.ui.screens.CommentGameScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DiscoverScreen
@@ -89,14 +89,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class NavDestinationItem(
-    val route: String,
-    val label: String,
-    val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector,
-    val testTag: String
-)
-
 @Composable
 fun YorumlarApp(
     viewModel: YorumlarViewModel = viewModel()
@@ -119,10 +111,12 @@ fun YorumlarApp(
     val aiState by viewModel.aiState.collectAsStateWithLifecycle()
     val moodRecState by viewModel.moodRecState.collectAsStateWithLifecycle()
     val compareState by viewModel.compareState.collectAsStateWithLifecycle()
+    val compareQueue by viewModel.compareQueue.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val lastScanReports by viewModel.lastScanReports.collectAsStateWithLifecycle()
     val pendingCfTasks by viewModel.pendingCloudflareTasks.collectAsStateWithLifecycle()
     val activeCfTask by viewModel.activeCloudflareTask.collectAsStateWithLifecycle()
+    val verificationQueue by viewModel.verificationQueue.collectAsStateWithLifecycle()
     val metadataResults by viewModel.metadataSearchResults.collectAsStateWithLifecycle()
     val isSearchingMetadata by viewModel.isSearchingMetadata.collectAsStateWithLifecycle()
     val selectedMediaEpisodes by viewModel.selectedMediaEpisodes.collectAsStateWithLifecycle()
@@ -132,6 +126,7 @@ fun YorumlarApp(
     val selectedEpisode by viewModel.selectedEpisode.collectAsStateWithLifecycle()
 
     val trackedIds = remember(mediaLibrary) { mediaLibrary.map { it.id }.toSet() }
+    val compareQueueIds = remember(compareQueue) { compareQueue.map { it.id }.toSet() }
 
     val isDark = when (preferences.themeMode) {
         ThemeMode.DARK -> true
@@ -144,6 +139,7 @@ fun YorumlarApp(
     }
 
     var showCustomLinkSheet by remember { mutableStateOf(false) }
+    var showCompareSheet by remember { mutableStateOf(false) }
     var settingsInitialSection by remember { mutableStateOf("SOURCES") }
     var settingsSectionNonce by remember { mutableStateOf(0) }
 
@@ -152,22 +148,22 @@ fun YorumlarApp(
             val strings = LocalAppStrings.current
             val navController = rememberNavController()
             val navBackStackEntry by navController.currentBackStackEntryAsState()
-            val currentRoute = navBackStackEntry?.destination?.route ?: ROUTE_DASHBOARD
+            val currentRoute = navBackStackEntry?.destination?.route ?: ROUTE_DISCOVER
 
             val navItems = listOf(
-                NavDestinationItem(
-                    route = ROUTE_DASHBOARD,
-                    label = strings.navDashboard,
-                    selectedIcon = Icons.Filled.Forum,
-                    unselectedIcon = Icons.Outlined.Forum,
-                    testTag = "nav_dashboard"
-                ),
                 NavDestinationItem(
                     route = ROUTE_DISCOVER,
                     label = strings.navDiscover,
                     selectedIcon = Icons.Filled.Explore,
                     unselectedIcon = Icons.Outlined.Explore,
                     testTag = "nav_discover"
+                ),
+                NavDestinationItem(
+                    route = ROUTE_DASHBOARD,
+                    label = strings.navDashboard,
+                    selectedIcon = Icons.Filled.Forum,
+                    unselectedIcon = Icons.Outlined.Forum,
+                    testTag = "nav_dashboard"
                 ),
                 NavDestinationItem(
                     route = ROUTE_LIBRARY,
@@ -208,33 +204,34 @@ fun YorumlarApp(
 
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useRail = maxWidth >= 600.dp
+                val canExpandRail = maxWidth >= 840.dp
+                var railExpanded by rememberSaveable(canExpandRail) { mutableStateOf(canExpandRail) }
+
+                val handleNavClick: (String) -> Unit = { route ->
+                    if (route == ROUTE_SETTINGS && currentRoute != ROUTE_SETTINGS) {
+                        settingsInitialSection = "SOURCES"
+                        settingsSectionNonce++
+                    }
+                    navigateTo(route)
+                }
 
                 Scaffold(
                     contentWindowInsets = WindowInsets.safeDrawing,
                     bottomBar = {
-                        if (!useRail && !isDetailRoute) {
-                            NavigationBar {
-                                navItems.forEach { item ->
-                                    val selected = currentRoute == item.route
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = {
-                                            if (item.route == ROUTE_SETTINGS && currentRoute != ROUTE_SETTINGS) {
-                                                settingsInitialSection = "SOURCES"
-                                                settingsSectionNonce++
-                                            }
-                                            navigateTo(item.route)
-                                        },
-                                        icon = {
-                                            Icon(
-                                                imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                                contentDescription = item.label
-                                            )
-                                        },
-                                        label = { Text(item.label, maxLines = 1) },
-                                        modifier = Modifier.testTag(item.testTag)
-                                    )
-                                }
+                        Column {
+                            if (compareQueue.isNotEmpty()) {
+                                CompareFloatingDock(
+                                    queue = compareQueue,
+                                    onOpenCompareSheet = { showCompareSheet = true },
+                                    onClearQueue = viewModel::clearCompareQueue
+                                )
+                            }
+                            if (!useRail && !isDetailRoute) {
+                                FloatingBottomNavPill(
+                                    items = navItems,
+                                    currentRoute = currentRoute,
+                                    onNavigate = handleNavClick
+                                )
                             }
                         }
                     }
@@ -245,35 +242,21 @@ fun YorumlarApp(
                             .padding(innerPadding)
                     ) {
                         if (useRail) {
-                            NavigationRail {
-                                navItems.forEach { item ->
-                                    val selected = currentRoute == item.route
-                                    NavigationRailItem(
-                                        selected = selected,
-                                        onClick = {
-                                            if (item.route == ROUTE_SETTINGS && currentRoute != ROUTE_SETTINGS) {
-                                                settingsInitialSection = "SOURCES"
-                                                settingsSectionNonce++
-                                            }
-                                            navigateTo(item.route)
-                                        },
-                                        icon = {
-                                            Icon(
-                                                imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                                contentDescription = item.label
-                                            )
-                                        },
-                                        label = { Text(item.label, maxLines = 1) },
-                                        modifier = Modifier.testTag(item.testTag)
-                                    )
-                                }
-                            }
+                            AdaptiveSideNavRail(
+                                appName = strings.appName,
+                                items = navItems,
+                                currentRoute = currentRoute,
+                                expanded = canExpandRail && railExpanded,
+                                showExpandToggle = canExpandRail,
+                                onToggleExpanded = { railExpanded = !railExpanded },
+                                onNavigate = handleNavClick
+                            )
                         }
 
                         NavHost(
                             navController = navController,
-                            startDestination = ROUTE_DASHBOARD,
-                            modifier = Modifier.fillMaxSize()
+                            startDestination = ROUTE_DISCOVER,
+                            modifier = Modifier.weight(1f).fillMaxSize()
                         ) {
                             composable(ROUTE_DASHBOARD) {
                                 val catalogItems = remember(discoverCatalog) {
@@ -329,23 +312,17 @@ fun YorumlarApp(
                                     language = preferences.language,
                                     isLoading = isLoadingDiscover,
                                     trackedIds = trackedIds,
+                                    compareQueueIds = compareQueueIds,
+                                    compareQueueCount = compareQueue.size,
                                     mediaLibrary = mediaLibrary,
-                                    allComments = comments,
                                     moodRecState = moodRecState,
-                                    compareState = compareState,
                                     searchResults = metadataResults,
                                     isSearching = isSearchingMetadata,
                                     onSearchMetadata = viewModel::searchMetadata,
                                     onRefresh = viewModel::refreshDiscover,
-                                    onOpenCatalogSettings = {
-                                        settingsInitialSection = "GENERAL"
-                                        settingsSectionNonce++
-                                        navigateTo(ROUTE_SETTINGS)
-                                    },
                                     onSelectMood = viewModel::recommendByMood,
-                                    onCompareTitles = viewModel::compareTitles,
-                                    onClearComparison = viewModel::clearComparison,
                                     onAddToLibrary = viewModel::saveToLibrary,
+                                    onToggleCompare = viewModel::toggleCompareQueue,
                                     onOpenMedia = { media ->
                                         viewModel.openSeries(media)
                                         navController.navigate(ROUTE_SERIES_OVERVIEW)
@@ -389,6 +366,9 @@ fun YorumlarApp(
                                     },
                                     preferences = preferences,
                                     translatingCommentIds = translatingCommentIds,
+                                    compareQueueIds = compareQueueIds,
+                                    compareQueueCount = compareQueue.size,
+                                    onToggleCompare = viewModel::toggleCompareQueue,
                                     onOpenMediaByTitle = { title ->
                                         viewModel.openSeriesByTitle(title)
                                         navController.navigate(ROUTE_SERIES_OVERVIEW)
@@ -401,10 +381,13 @@ fun YorumlarApp(
                             composable(ROUTE_SERIES_OVERVIEW) {
                                 val currentDetail = activeSeriesDetail
                                 val isInLibrary = currentDetail?.media?.id?.let { it in trackedIds } ?: false
+                                val isInCompare = currentDetail?.media?.id?.let { it in compareQueueIds } ?: false
                                 SeriesOverviewScreen(
                                     detail = currentDetail,
                                     isLoadingDetail = isLoadingSeriesDetail,
                                     isTracked = isInLibrary,
+                                    isInCompare = isInCompare,
+                                    compareQueueCount = compareQueue.size,
                                     allComments = comments,
                                     isScanning = isScanning,
                                     scanProgress = scanProgress,
@@ -420,6 +403,7 @@ fun YorumlarApp(
                                             viewModel.saveToLibrary(media)
                                         }
                                     },
+                                    onToggleCompare = viewModel::toggleCompareQueue,
                                     onSelectSeason = { seasonNum ->
                                         viewModel.selectSeason(seasonNum)
                                         navController.navigate(ROUTE_SEASON_DETAIL)
@@ -484,6 +468,9 @@ fun YorumlarApp(
                                     bestStreak = preferences.gameBestStreak,
                                     totalCorrect = preferences.gameTotalCorrect,
                                     higherLowerBestStreak = preferences.higherLowerBestStreak,
+                                    yearDuelBestStreak = preferences.yearDuelBestStreak,
+                                    clueLadderBestScore = preferences.clueLadderBestScore,
+                                    ratingGuesserBestScore = preferences.ratingGuesserBestScore,
                                     dailyChallengeDate = preferences.dailyChallengeDate,
                                     dailyChallengeResultsCsv = preferences.dailyChallengeResultsCsv,
                                     autoTranslateToTurkish = preferences.language == AppLanguage.TR,
@@ -491,6 +478,9 @@ fun YorumlarApp(
                                     translatingCommentIds = translatingCommentIds,
                                     onRecordAnswer = viewModel::recordGameAnswer,
                                     onRecordHigherLowerStreak = viewModel::recordHigherLowerStreak,
+                                    onRecordYearDuelStreak = viewModel::recordYearDuelStreak,
+                                    onRecordClueLadderScore = viewModel::recordClueLadderScore,
+                                    onRecordRatingGuesserScore = viewModel::recordRatingGuesserScore,
                                     onSaveDailyChallenge = viewModel::saveDailyChallenge,
                                     onFetchMoreQuestions = {
                                         viewModel.discoverRandomFeedComments(isAutoSeed = false)
@@ -515,6 +505,7 @@ fun YorumlarApp(
                                     onSetAllTargetsEnabled = viewModel::setAllTargetsEnabled,
                                     onCheckAllDomains = viewModel::checkAllDomains,
                                     onSolveCloudflare = viewModel::openCloudflareForTarget,
+                                    onStartVerificationTasks = viewModel::startVerificationTasks,
                                     onAddCustomTarget = viewModel::addCustomTarget,
                                     onUpdateTargetDomain = viewModel::updateTargetDomain,
                                     onDeleteTarget = viewModel::deleteTarget,
@@ -545,11 +536,36 @@ fun YorumlarApp(
                 )
             }
 
+            if (showCompareSheet) {
+                val availableMedia = remember(mediaLibrary, discoverCatalog) {
+                    mediaLibrary + discoverCatalog.rows.flatMap { it.items }
+                }
+                MultiCompareBottomSheet(
+                    queue = compareQueue,
+                    availableMedia = availableMedia,
+                    allComments = comments,
+                    compareState = compareState,
+                    onAddTitle = viewModel::addToCompareQueue,
+                    onRemoveTitle = viewModel::removeFromCompareQueue,
+                    onCompare = viewModel::compareQueuedTitles,
+                    onClearAll = viewModel::clearCompareQueue,
+                    onOpenMedia = { media ->
+                        viewModel.openSeries(media)
+                        navController.navigate(ROUTE_SERIES_OVERVIEW)
+                    },
+                    onDismiss = { showCompareSheet = false }
+                )
+            }
+
             activeCfTask?.let { task ->
                 CloudflareChallengeSheet(
                     task = task,
                     onCleared = viewModel::onCloudflareChallengeCleared,
-                    onDismiss = viewModel::dismissCloudflareSheet
+                    onDismiss = viewModel::dismissCloudflareSheet,
+                    queuePosition = if (verificationQueue.isActive) verificationQueue.displayPosition else null,
+                    queueTotal = if (verificationQueue.isActive) verificationQueue.totalCount else null,
+                    onSkip = if (verificationQueue.isActive) viewModel::skipCurrentVerificationTask else null,
+                    onMarkDoneManually = viewModel::markCurrentVerificationTaskDone
                 )
             }
         }

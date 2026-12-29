@@ -55,14 +55,22 @@ data class MoodRecommendation(
     val viewerQuoteHighlight: String
 )
 
+data class CompareTitleInput(
+    val title: String,
+    val meta: String,
+    val comments: List<AggregatedCommentEntity>
+)
+
+data class TitleComparisonEntry(
+    val title: String,
+    val bestFor: String,
+    val strengths: List<String>
+)
+
 data class TitleComparisonResult(
-    val titleA: String,
-    val titleB: String,
     val summaryVerdict: String,
-    val bestForA: String,
-    val bestForB: String,
-    val strengthsA: List<String>,
-    val strengthsB: List<String>
+    val topPickTitle: String,
+    val entries: List<TitleComparisonEntry>
 )
 
 class SentimentAnalyzerService {
@@ -448,21 +456,23 @@ class SentimentAnalyzerService {
     private val compareSchema = Schema.obj(
         properties = mapOf(
             "summaryVerdict" to Schema.string(
-                description = "2-3 punchy sentences directly comparing both titles and giving an honest overall verdict"
+                description = "2-3 punchy sentences directly comparing all candidate titles and giving an honest overall verdict"
             ),
-            "bestForA" to Schema.string(
-                description = "1 concise sentence stating what kind of viewer should choose Title A"
+            "topPickTitle" to Schema.string(
+                description = "Exact title of the single strongest recommendation to watch first among the provided titles"
             ),
-            "bestForB" to Schema.string(
-                description = "1 concise sentence stating what kind of viewer should choose Title B"
-            ),
-            "strengthsA" to Schema.array(
-                description = "Exactly 2 short strengths of Title A (each under 65 chars)",
-                items = Schema.string()
-            ),
-            "strengthsB" to Schema.array(
-                description = "Exactly 2 short strengths of Title B (each under 65 chars)",
-                items = Schema.string()
+            "entries" to Schema.array(
+                description = "One breakdown entry for each input title in the same order",
+                items = Schema.obj(
+                    properties = mapOf(
+                        "title" to Schema.string(description = "Exact title from input"),
+                        "bestFor" to Schema.string(description = "1 concise sentence stating what kind of viewer/mood should pick this title"),
+                        "strengths" to Schema.array(
+                            description = "Exactly 2 short standout strengths (each under 65 chars)",
+                            items = Schema.string()
+                        )
+                    )
+                )
             )
         )
     )
@@ -473,7 +483,7 @@ class SentimentAnalyzerService {
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = compareSchema
-                maxOutputTokens = 2048
+                maxOutputTokens = 3072
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.MINIMAL
                 }
@@ -481,35 +491,30 @@ class SentimentAnalyzerService {
         )
     }
 
-    suspend fun compareTwoTitles(
-        titleA: String,
-        metaA: String,
-        commentsA: List<AggregatedCommentEntity>,
-        titleB: String,
-        metaB: String,
-        commentsB: List<AggregatedCommentEntity>,
+    suspend fun compareTitles(
+        items: List<CompareTitleInput>,
         language: AppLanguage
     ): TitleComparisonResult {
+        val candidates = items.take(5)
         val outputLang = if (language == AppLanguage.TR) "Turkish (Türkçe)" else "English"
-        val snippetsA = commentsA.take(10).joinToString("\n") { c ->
-            "- (${c.sentimentLabel}): \"${c.content.replace("\"", "'").take(150)}\""
-        }.ifBlank { "(no scanned viewer reviews yet; use your cinema knowledge)" }
-        val snippetsB = commentsB.take(10).joinToString("\n") { c ->
-            "- (${c.sentimentLabel}): \"${c.content.replace("\"", "'").take(150)}\""
-        }.ifBlank { "(no scanned viewer reviews yet; use your cinema knowledge)" }
+        val sectionsText = candidates.mapIndexed { idx, item ->
+            val snippets = item.comments.take(8).joinToString("\n") { c ->
+                "  - (${c.sentimentLabel}): \"${c.content.replace("\"", "'").take(140)}\""
+            }.ifBlank { "  (no scanned viewer reviews yet; use your cinema knowledge)" }
+            """
+                OPTION ${idx + 1}: "${item.title}" (${item.meta})
+                Viewer reviews:
+                $snippets
+            """.trimIndent()
+        }.joinToString("\n\n")
 
         val prompt = """
             You are an insightful cinema & TV critic inside a viewer-review app.
-            Compare these two titles head-to-head to help a viewer decide which one to watch tonight.
+            Compare these ${candidates.size} titles head-to-head to help a viewer decide which one to watch tonight.
             Keep every field spoiler-free and written in natural $outputLang.
+            Include an entry in `entries` for ALL ${candidates.size} titles using their exact titles.
 
-            TITLE A: "$titleA" ($metaA)
-            Viewer reviews for Title A:
-            $snippetsA
-
-            TITLE B: "$titleB" ($metaB)
-            Viewer reviews for Title B:
-            $snippetsB
+            $sectionsText
 
             Respond strictly with JSON matching the schema.
         """.trimIndent()
@@ -522,23 +527,39 @@ class SentimentAnalyzerService {
             buffer.toString()
         }
         val obj = JSONObject(jsonStr)
-        fun readList(key: String): List<String> {
-            val arr = obj.optJSONArray(key) ?: return emptyList()
-            return buildList {
-                for (i in 0 until arr.length()) {
-                    val v = arr.optString(i, "").trim()
-                    if (v.isNotBlank()) add(v)
+        val entriesArr = obj.optJSONArray("entries")
+        val parsedEntries = buildList {
+            if (entriesArr != null) {
+                for (i in 0 until entriesArr.length()) {
+                    val eObj = entriesArr.optJSONObject(i) ?: continue
+                    val title = eObj.optString("title", "").trim()
+                    val bestFor = eObj.optString("bestFor", "").trim()
+                    val strengthsArr = eObj.optJSONArray("strengths")
+                    val strengths = buildList {
+                        if (strengthsArr != null) {
+                            for (j in 0 until strengthsArr.length()) {
+                                val s = strengthsArr.optString(j, "").trim()
+                                if (s.isNotBlank()) add(s)
+                            }
+                        }
+                    }.take(2)
+                    if (title.isNotBlank()) {
+                        add(TitleComparisonEntry(title = title, bestFor = bestFor, strengths = strengths))
+                    }
                 }
-            }.take(2)
+            }
         }
+        val finalEntries = candidates.map { input ->
+            parsedEntries.firstOrNull { it.title.equals(input.title, ignoreCase = true) }
+                ?: parsedEntries.getOrNull(candidates.indexOf(input))?.copy(title = input.title)
+                ?: TitleComparisonEntry(title = input.title, bestFor = "", strengths = emptyList())
+        }
+        val topPick = obj.optString("topPickTitle", "").trim()
+            .ifBlank { finalEntries.firstOrNull()?.title.orEmpty() }
         return TitleComparisonResult(
-            titleA = titleA,
-            titleB = titleB,
             summaryVerdict = obj.optString("summaryVerdict", "").trim(),
-            bestForA = obj.optString("bestForA", "").trim(),
-            bestForB = obj.optString("bestForB", "").trim(),
-            strengthsA = readList("strengthsA"),
-            strengthsB = readList("strengthsB")
+            topPickTitle = topPick,
+            entries = finalEntries
         )
     }
 }

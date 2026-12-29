@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,7 +40,9 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
@@ -52,6 +59,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +67,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -67,6 +77,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import coil.compose.AsyncImage
 import com.example.data.local.AggregatedCommentEntity
 import com.example.data.local.MediaItemEntity
@@ -79,6 +90,7 @@ import androidx.compose.ui.text.style.TextAlign
 import com.example.ui.components.CinemaEmptyStateCard
 import com.example.ui.components.CinemaProfileStatsView
 import com.example.ui.components.CommentCard
+import com.example.ui.components.MediaAddActionMenu
 import com.example.ui.components.PosterAsyncImage
 import com.example.ui.theme.SentimentNegative
 import com.example.ui.theme.SentimentNeutral
@@ -103,16 +115,29 @@ fun LibraryScreen(
     onScanCommentsForMedia: (title: String, episode: String, imdbId: String?) -> Unit,
     preferences: UserPreferences = UserPreferences(),
     translatingCommentIds: Set<String> = emptySet(),
+    compareQueueIds: Set<String> = emptySet(),
+    compareQueueCount: Int = 0,
+    onToggleCompare: (MediaItemEntity) -> Unit = {},
     onOpenMediaByTitle: (String) -> Unit = {},
     onToggleFavorite: (AggregatedCommentEntity) -> Unit = {},
     onTranslateComment: (AggregatedCommentEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
+    var showSearchBar by rememberSaveable { mutableStateOf(false) }
     var selectedMedia by remember { mutableStateOf<MediaItemEntity?>(null) }
     var activeTab by rememberSaveable { mutableStateOf("MEDIA") }
+    val searchFocusRequester = remember { FocusRequester() }
+    val isSearchVisible = showSearchBar || query.isNotBlank()
     val savedComments = remember(allComments) { allComments.filter { it.isFavorite } }
+
+    LaunchedEffect(showSearchBar, activeTab) {
+        if (showSearchBar && activeTab == "MEDIA") {
+            delay(80L)
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -124,15 +149,44 @@ fun LibraryScreen(
                 .fillMaxSize()
                 .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
-            Text(
-                text = strings.libraryTitle,
-                style = MaterialTheme.typography.headlineMedium
-            )
-            Text(
-                text = strings.metadataSourcesLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = strings.libraryTitle,
+                        style = MaterialTheme.typography.headlineMedium
+                    )
+                    Text(
+                        text = strings.metadataSourcesLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        if (activeTab != "MEDIA") {
+                            activeTab = "MEDIA"
+                            showSearchBar = true
+                        } else if (isSearchVisible) {
+                            query = ""
+                            onSearchMetadata("")
+                            showSearchBar = false
+                        } else {
+                            showSearchBar = true
+                        }
+                    },
+                    modifier = Modifier.testTag("library_search_toggle_btn")
+                ) {
+                    Icon(
+                        imageVector = if (isSearchVisible && activeTab == "MEDIA") Icons.Outlined.Clear else Icons.Outlined.Search,
+                        contentDescription = if (isSearchVisible && activeTab == "MEDIA") strings.cancel else strings.searchMetadataHint,
+                        tint = if (isSearchVisible && activeTab == "MEDIA") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -291,45 +345,66 @@ fun LibraryScreen(
                 }
             } else {
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+            AnimatedVisibility(
+                visible = isSearchVisible,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
             ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text(strings.searchMetadataHint) },
-                    leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onSearchMetadata(query) }),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("library_metadata_search_input")
-                )
-                Button(
-                    onClick = { onSearchMetadata(query) },
-                    enabled = query.isNotBlank() && !isSearching,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .height(54.dp)
-                        .testTag("library_metadata_search_btn")
-                ) {
-                    if (isSearching) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            placeholder = { Text(strings.searchMetadataHint) },
+                            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (query.isNotBlank()) {
+                                    IconButton(
+                                        onClick = {
+                                            query = ""
+                                            onSearchMetadata("")
+                                        },
+                                        modifier = Modifier.testTag("library_search_clear_btn")
+                                    ) {
+                                        Icon(Icons.Outlined.Clear, contentDescription = strings.cancel)
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { onSearchMetadata(query) }),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(searchFocusRequester)
+                                .testTag("library_metadata_search_input")
                         )
-                    } else {
-                        Icon(Icons.Outlined.Search, contentDescription = strings.addMedia)
+                        Button(
+                            onClick = { onSearchMetadata(query) },
+                            enabled = query.isNotBlank() && !isSearching,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .height(54.dp)
+                                .testTag("library_metadata_search_btn")
+                        ) {
+                            if (isSearching) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(Icons.Outlined.Search, contentDescription = strings.addMedia)
+                            }
+                        }
                     }
+                    Spacer(modifier = Modifier.height(12.dp))
                 }
             }
-
-            Spacer(modifier = Modifier.height(12.dp))
 
             // Search results strip from IMDb / TVMaze / iTunes / OMDb
             if (searchResults.isNotEmpty()) {
@@ -365,11 +440,13 @@ fun LibraryScreen(
                 )
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 158.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    columns = GridCells.Adaptive(minSize = 112.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(bottom = 16.dp),
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("library_media_grid")
                 ) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         WeeklyWatchDigestCard(
@@ -383,7 +460,10 @@ fun LibraryScreen(
                     items(trackedMedia, key = { it.id }) { item ->
                         PosterMediaCard(
                             item = item,
+                            isInCompare = item.id in compareQueueIds,
+                            compareQueueCount = compareQueueCount,
                             onClick = { onOpenMedia(item) },
+                            onToggleCompare = { onToggleCompare(item) },
                             onDelete = { onRemoveMedia(item.id) }
                         )
                     }
@@ -525,379 +605,4 @@ fun LibraryScreen(
     }
 }
 
-@Composable
-private fun MetadataSearchResultRow(
-    item: MediaItemEntity,
-    onAdd: () -> Unit,
-    onOpen: () -> Unit
-) {
-    val strings = LocalAppStrings.current
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onOpen)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (item.posterUrl.isNotBlank()) {
-                AsyncImage(
-                    model = item.posterUrl,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(width = 48.dp, height = 68.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(width = 48.dp, height = 68.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Outlined.Movie, contentDescription = null)
-                }
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${item.mediaType} • ${item.year} ${item.imdbId?.let { "• $it" } ?: ""}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            FilledTonalButton(onClick = onOpen) {
-                Text(strings.openSeriesPage, maxLines = 1)
-            }
-            IconButton(onClick = onAdd) {
-                Icon(Icons.Outlined.Add, contentDescription = strings.addMedia)
-            }
-        }
-    }
-}
-
-@Composable
-private fun PosterMediaCard(
-    item: MediaItemEntity,
-    onClick: () -> Unit,
-    onDelete: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .testTag("media_card_${item.id}")
-    ) {
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(2f / 3f)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            ) {
-                PosterAsyncImage(
-                    url = item.posterUrl,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                // Gradient overlay at bottom
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(64.dp)
-                        .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))
-                            )
-                        )
-                )
-
-                // Rating pill
-                item.rating?.let { rating ->
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = Color.Black.copy(alpha = 0.72f),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Star,
-                                contentDescription = null,
-                                tint = Color(0xFFFFC25C),
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text(
-                                text = "%.1f".format(rating),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
-                            )
-                        }
-                    }
-                }
-
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.align(Alignment.TopEnd)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.DeleteOutline,
-                        contentDescription = "Remove",
-                        tint = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            Column(modifier = Modifier.padding(10.dp)) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${item.mediaType}${if (item.year.isNotBlank()) " • ${item.year}" else ""}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun WeeklyWatchDigestCard(
-    trackedMedia: List<MediaItemEntity>,
-    allComments: List<AggregatedCommentEntity>,
-    airingToday: List<AiringTodayItem>,
-    isRefreshing: Boolean,
-    onRefresh: () -> Unit
-) {
-    val strings = LocalAppStrings.current
-    val trackedTitles = remember(trackedMedia) {
-        trackedMedia.flatMap { listOf(it.title, it.originalTitle) }
-            .map { it.trim().lowercase() }
-            .filter { it.isNotBlank() }
-            .toSet()
-    }
-    val trackedImdbIds = remember(trackedMedia) {
-        trackedMedia.mapNotNull { it.imdbId?.lowercase() }.toSet()
-    }
-
-    val trackedAiringToday = remember(airingToday, trackedTitles, trackedImdbIds) {
-        airingToday.filter { ep ->
-            (ep.imdbId != null && ep.imdbId.lowercase() in trackedImdbIds) ||
-                ep.showTitle.trim().lowercase() in trackedTitles
-        }
-    }
-
-    val trackedComments = remember(allComments, trackedTitles) {
-        allComments.filter { c ->
-            val mt = c.mediaTitle.trim().lowercase()
-            mt in trackedTitles || trackedTitles.any { t -> mt.contains(t) || t.contains(mt) }
-        }
-    }
-
-    val posCount = trackedComments.count { it.sentimentLabel == "POSITIVE" }
-    val neuCount = trackedComments.count { it.sentimentLabel == "NEUTRAL" }
-    val negCount = trackedComments.count { it.sentimentLabel == "NEGATIVE" }
-    val totalSentiment = (posCount + neuCount + negCount).coerceAtLeast(1)
-
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("library_weekly_digest_card")
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.28f),
-                            MaterialTheme.colorScheme.surfaceContainer
-                        )
-                    )
-                )
-                .padding(14.dp)
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = strings.weeklyDigestTitle,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        Text(
-                            text = "${trackedMedia.size} ${strings.trackedBadge} • ${trackedComments.size} ${strings.commentsFound}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    FilledTonalButton(
-                        onClick = onRefresh,
-                        enabled = !isRefreshing,
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("library_digest_refresh_btn")
-                    ) {
-                        if (isRefreshing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(15.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = strings.weeklyDigestScanNow,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(strings.weeklyDigestScanNow, maxLines = 1)
-                    }
-                }
-
-                if (trackedAiringToday.isNotEmpty()) {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        items(trackedAiringToday, key = { it.id }) { ep ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.CalendarToday,
-                                        contentDescription = strings.weeklyDigestAiringToday,
-                                        tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = "${ep.showTitle} • ${ep.episodeCode}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (trackedComments.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = strings.weeklyDigestSubtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "${posCount}+ • ${neuCount}~ • ${negCount}-",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.secondary
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        ) {
-                            if (posCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(posCount.toFloat() / totalSentiment)
-                                        .fillMaxHeight()
-                                        .background(SentimentPositive)
-                                )
-                            }
-                            if (neuCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(neuCount.toFloat() / totalSentiment)
-                                        .fillMaxHeight()
-                                        .background(SentimentNeutral)
-                                )
-                            }
-                            if (negCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .weight(negCount.toFloat() / totalSentiment)
-                                        .fillMaxHeight()
-                                        .background(SentimentNegative)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
 

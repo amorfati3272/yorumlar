@@ -229,18 +229,14 @@ fun SourceTargetCard(
                         }
                     }
                     Switch(
-                        checked = effectiveEnabled,
-                        enabled = !requiresVerify,
+                        checked = target.isEnabled,
                         onCheckedChange = onToggle,
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = MaterialTheme.colorScheme.onSecondary,
-                            checkedTrackColor = MaterialTheme.colorScheme.secondary,
+                            checkedTrackColor = if (requiresVerify) StatusCloudflare else MaterialTheme.colorScheme.secondary,
                             uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            uncheckedBorderColor = MaterialTheme.colorScheme.outline,
-                            disabledUncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                            disabledUncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f),
-                            disabledUncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                            uncheckedBorderColor = MaterialTheme.colorScheme.outline
                         ),
                         modifier = Modifier.testTag("source_switch_${target.id}")
                     )
