@@ -331,7 +331,7 @@ fun LibraryScreen(
                             .fillMaxSize()
                             .testTag("library_saved_comments_list")
                     ) {
-                        items(savedComments, key = { it.id }) { comment ->
+                        items(savedComments.distinctBy { it.id }, key = { it.id }) { comment ->
                             CommentCard(
                                 comment = comment,
                                 hideMediaTitleInitially = false,
@@ -414,7 +414,7 @@ fun LibraryScreen(
                         .height(230.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(searchResults, key = { it.id }) { item ->
+                    items(searchResults.distinctBy { it.id }, key = { it.id }) { item ->
                         MetadataSearchResultRow(
                             item = item,
                             onAdd = {
@@ -457,7 +457,7 @@ fun LibraryScreen(
                             onRefresh = onRefreshWeeklyDigest
                         )
                     }
-                    items(trackedMedia, key = { it.id }) { item ->
+                    items(trackedMedia.distinctBy { it.id }, key = { it.id }) { item ->
                         PosterMediaCard(
                             item = item,
                             isInCompare = item.id in compareQueueIds,
@@ -557,7 +557,7 @@ fun LibraryScreen(
                             .height(220.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(episodes.reversed(), key = { it.id }) { ep ->
+                        items(episodes.reversed().distinctBy { it.id }, key = { it.id }) { ep ->
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant,

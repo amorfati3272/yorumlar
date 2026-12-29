@@ -78,6 +78,7 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
     private lateinit var aiController: AiDecisionController
     private lateinit var syncController: CommentSyncController
     private lateinit var mediaController: MediaDetailController
+    private lateinit var cloudSyncController: CloudSyncController
 
     init {
         mediaController = MediaDetailController(
@@ -112,6 +113,15 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
             setStatusMessage = { _statusMessage.value = it }
         )
 
+        cloudSyncController = CloudSyncController(
+            appContext = application.applicationContext,
+            scope = viewModelScope,
+            commentDao = commentDao,
+            mediaLibrary = mediaLibrary,
+            preferences = preferences,
+            setStatusMessage = { _statusMessage.value = it }
+        )
+
         syncController = CommentSyncController(
             scope = viewModelScope,
             targetDao = targetDao,
@@ -123,33 +133,45 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
             mediaLibrary = mediaLibrary,
             discoverCatalog = mediaController.discoverCatalog,
             runSentimentForBatch = aiController::runSentimentForBatch,
-            setStatusMessage = { _statusMessage.value = it }
+            setStatusMessage = { _statusMessage.value = it },
+            onPullSharedComments = { title, imdbId ->
+                cloudSyncController.pullSharedCommentsForMedia(title, imdbId)
+            },
+            onUploadScrapedComments = { batch, imdbId ->
+                cloudSyncController.uploadBatchIfEnabled(batch, imdbId)
+            }
         )
 
         viewModelScope.launch {
-            val applyCommunityDefaultsOnce = prefsRepo.consumeCommunityTraktLbOnlyV2Needed()
-            sourceController.bootstrapTargets(applyCommunityDefaultsOnce = applyCommunityDefaultsOnce)
-            val noisyIds = commentDao.getAllOnce()
-                .filter {
-                    CommentScraperEngine.isNoiseOrBoilerplateComment(it.content) ||
-                        (it.translatedContentTr.isNotBlank() &&
-                            CommentScraperEngine.isSpoilerPlaceholderOnly(it.translatedContentTr))
-                }
-                .map { it.id }
-            if (noisyIds.isNotEmpty()) commentDao.deleteByIds(noisyIds)
+            try {
+                val applyCommunityDefaultsOnce = prefsRepo.consumeCommunityTraktLbOnlyV2Needed()
+                sourceController.bootstrapTargets(applyCommunityDefaultsOnce = applyCommunityDefaultsOnce)
+                val noisyIds = commentDao.getAllOnce()
+                    .filter {
+                        CommentScraperEngine.isNoiseOrBoilerplateComment(it.content) ||
+                            (it.translatedContentTr.isNotBlank() &&
+                                CommentScraperEngine.isSpoilerPlaceholderOnly(it.translatedContentTr))
+                    }
+                    .map { it.id }
+                if (noisyIds.isNotEmpty()) commentDao.deleteByIds(noisyIds)
 
-            val prefs = prefsRepo.preferences.first()
-            metadataApi.updateApiKeys(prefs.tmdbApiKey, prefs.tvdbApiKey, prefs.traktClientId)
-            CommentMonitorWorker.schedule(getApplication(), prefs.checkIntervalHours)
-            if (prefs.language == AppLanguage.TR) {
-                val untranslated = commentDao.getAllOnce()
-                    .filter { it.translatedContentTr.isBlank() && !sentimentAnalyzer.looksTurkish(it.content) }
-                    .take(16)
-                if (untranslated.isNotEmpty()) {
-                    syncController.autoTranslateBatchToTurkish(untranslated)
+                val prefs = prefsRepo.preferences.first()
+                metadataApi.updateApiKeys(prefs.tmdbApiKey, prefs.tvdbApiKey, prefs.traktClientId)
+                CommentMonitorWorker.schedule(getApplication(), prefs.checkIntervalHours)
+                if (prefs.language == AppLanguage.TR) {
+                    val untranslated = commentDao.getAllOnce()
+                        .filter { it.translatedContentTr.isBlank() && !sentimentAnalyzer.looksTurkish(it.content) }
+                        .take(16)
+                    if (untranslated.isNotEmpty()) {
+                        syncController.autoTranslateBatchToTurkish(untranslated)
+                    }
                 }
+                mediaController.refreshDiscoverInternal(prefs.enabledDiscoverCatalogs, prefs.language == AppLanguage.TR)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("YorumlarViewModel", "Startup initialization failed", e)
             }
-            mediaController.refreshDiscoverInternal(prefs.enabledDiscoverCatalogs, prefs.language == AppLanguage.TR)
         }
     }
 
@@ -183,6 +205,7 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
 
     val isCheckingDomains: StateFlow<Boolean> get() = sourceController.isCheckingDomains
     val domainSummary: StateFlow<DomainCheckSummary?> get() = sourceController.domainSummary
+    val cloudSyncState: StateFlow<CloudSyncUiState> get() = cloudSyncController.uiState
 
     // Discover & Media Detail actions
     fun refreshDiscover() = mediaController.refreshDiscover()
@@ -363,6 +386,15 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setCloudAutoSyncEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setCloudAutoSyncEnabled(enabled) }
+    }
+
+    fun syncSharedCommentsNow() = cloudSyncController.syncLocalCommentsNow()
+    fun onCloudAuthSuccess() = cloudSyncController.onCloudAuthSuccess()
+    fun onCloudAuthError(message: String) = cloudSyncController.setAuthError(message)
+    fun onCloudSignedOut() = cloudSyncController.onSignedOut()
+
     fun sendTestNotification() {
         val isTr = preferences.value.language == AppLanguage.TR
         NotificationHelper.sendCommentAlert(
@@ -371,5 +403,12 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
             body = if (isTr) "Takip edilen diziler ve aktif alan adları arka planda izleniyor."
             else "Tracked shows and active domains are being monitored in the background."
         )
+    }
+
+    override fun onCleared() {
+        if (::cloudSyncController.isInitialized) {
+            cloudSyncController.detach()
+        }
+        super.onCleared()
     }
 }

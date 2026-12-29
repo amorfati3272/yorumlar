@@ -91,7 +91,7 @@ internal fun DiscoverCatalogRail(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            items(row.items, key = { "${row.id}_${it.id}" }) { media ->
+            items(row.items.distinctBy { it.id }, key = { "${row.id}_${it.id}" }) { media ->
                 DiscoverPosterTile(
                     item = media,
                     isTracked = media.id in trackedIds,

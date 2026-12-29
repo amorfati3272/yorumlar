@@ -1,5 +1,6 @@
 package com.example.data.network
 
+import com.example.data.cloud.SiteSchemaIds
 import com.example.data.local.AggregatedCommentEntity
 import com.example.data.local.ScrapingTargetEntity
 import com.example.data.local.SourceGroups
@@ -49,14 +50,27 @@ internal class CommunityCommentScrapers(
                         if (!res.isSuccessful) return@use emptyList()
                         val root = JSONObject(res.body?.string().orEmpty())
                         val children = root.optJSONObject("data")?.optJSONArray("children") ?: return@use emptyList()
-                        (0 until children.length()).mapNotNull { i ->
+                        val titleTokens = ScraperUtils.foldTurkish(cleanTitle)
+                            .split(Regex("[^a-z0-9]+")).filter { it.length >= 2 }
+                        val ranked = (0 until children.length()).mapNotNull { i ->
                             val data = children.optJSONObject(i)?.optJSONObject("data") ?: return@mapNotNull null
                             val numComments = data.optInt("num_comments", 0)
                             val permalink = data.optString("permalink", "")
                             if (permalink.isBlank() || numComments == 0) return@mapNotNull null
                             val sub = data.optString("subreddit_name_prefixed", "r/reddit")
-                            Triple(permalink, sub, data.optString("title", ""))
-                        }.take(2)
+                            val threadTitle = data.optString("title", "")
+                            val foldedTitle = ScraperUtils.foldTurkish(threadTitle)
+                            val matchedTokens = titleTokens.count { t ->
+                                Regex("(?<![a-z0-9])${Regex.escape(t)}(?![a-z0-9])").containsMatchIn(foldedTitle)
+                            }
+                            if (titleTokens.isNotEmpty() && matchedTokens == 0) return@mapNotNull null
+                            val subBonus = if (sub.equals("r/television", true) || sub.equals("r/movies", true) ||
+                                sub.equals("r/netflix", true) || sub.equals("r/anime", true) ||
+                                foldedTitle.contains("discussion") || foldedTitle.contains("episode")
+                            ) 2 else 0
+                            Triple(permalink, sub, matchedTokens * 3 + subBonus)
+                        }
+                        ranked.sortedByDescending { it.third }.take(2).map { Triple(it.first, it.second, "") }
                     }
                 }.getOrDefault(emptyList())
 
@@ -64,7 +78,7 @@ internal class CommunityCommentScrapers(
 
                 val results = mutableListOf<AggregatedCommentEntity>()
                 for ((permalink, subreddit, _) in permalinks) {
-                    val threadUrl = "$host$permalink.json?limit=12&sort=top&raw_json=1"
+                    val threadUrl = "$host$permalink.json?limit=15&sort=top&raw_json=1"
                     runCatching {
                         val threadReq = Request.Builder()
                             .url(threadUrl)
@@ -78,7 +92,7 @@ internal class CommunityCommentScrapers(
                             val commentsArr = listings.optJSONObject(1)
                                 ?.optJSONObject("data")
                                 ?.optJSONArray("children") ?: return@use
-                            for (j in 0 until minOf(commentsArr.length(), 10)) {
+                            for (j in 0 until minOf(commentsArr.length(), 12)) {
                                 val cData = commentsArr.optJSONObject(j)?.optJSONObject("data") ?: continue
                                 val bodyRaw = cData.optString("body", "").trim()
                                 val body = CommentHtmlParser.cleanCommentText(bodyRaw)
@@ -92,6 +106,19 @@ internal class CommunityCommentScrapers(
                                 val fullUrl = "https://www.reddit.com$cPermalink"
                                 val spoiler = bodyRaw.contains("spoiler", ignoreCase = true) || bodyRaw.contains(">!")
 
+                                val score = cData.optLong("score", cData.optLong("ups", 0L)).coerceAtLeast(0L)
+                                val commentId = cData.optString("id", "")
+                                val repliesObj = cData.optJSONObject("replies")
+                                val replyCount = repliesObj?.optJSONObject("data")?.optJSONArray("children")?.length()?.toLong() ?: 0L
+                                val extras = SiteSchemaIds.encodeMetaJson(
+                                    buildMap {
+                                        put("subreddit", subreddit)
+                                        put("score", score.toString())
+                                        if (replyCount > 0L) put("replies", replyCount.toString())
+                                        if (commentId.isNotBlank()) put("commentId", commentId)
+                                    }
+                                )
+
                                 results.add(
                                     AggregatedCommentEntity(
                                         id = ScraperUtils.hashId("reddit.com", fullUrl, author, body),
@@ -104,7 +131,12 @@ internal class CommunityCommentScrapers(
                                         sourceGroup = SourceGroups.COMMUNITY,
                                         commentUrl = fullUrl,
                                         commentTimestamp = createdUtc,
-                                        hasSpoiler = spoiler
+                                        hasSpoiler = spoiler,
+                                        siteId = "reddit",
+                                        rawDateText = cData.optLong("created_utc", 0L).takeIf { it > 0L }?.toString().orEmpty(),
+                                        likesCount = score,
+                                        repliesCount = replyCount,
+                                        siteMetaJson = extras
                                     )
                                 )
                             }
@@ -196,7 +228,10 @@ internal class CommunityCommentScrapers(
                                 sourceGroup = SourceGroups.COMMUNITY,
                                 commentUrl = link,
                                 commentTimestamp = ScraperUtils.parseIsoTimestamp(updated),
-                                hasSpoiler = rawHtml.contains("spoiler", ignoreCase = true) || rawHtml.contains(">!")
+                                hasSpoiler = rawHtml.contains("spoiler", ignoreCase = true) || rawHtml.contains(">!"),
+                                siteId = "reddit",
+                                rawDateText = updated.take(60),
+                                siteMetaJson = SiteSchemaIds.encodeMetaJson(mapOf("subreddit" to subreddit))
                             )
                         )
                     }
@@ -235,6 +270,15 @@ internal class CommunityCommentScrapers(
                     val created = (obj.optLong("created_utc", 0L) * 1000L).takeIf { it > 0L } ?: System.currentTimeMillis()
                     val permalink = obj.optString("permalink", "")
                     val fullUrl = if (permalink.startsWith("/")) "https://www.reddit.com$permalink" else "https://www.reddit.com/$sub"
+                    val score = obj.optLong("score", obj.optLong("ups", 0L)).coerceAtLeast(0L)
+                    val commentId = obj.optString("id", "")
+                    val extras = SiteSchemaIds.encodeMetaJson(
+                        buildMap {
+                            put("subreddit", sub)
+                            put("score", score.toString())
+                            if (commentId.isNotBlank()) put("commentId", commentId)
+                        }
+                    )
                     AggregatedCommentEntity(
                         id = ScraperUtils.hashId("reddit.com", fullUrl, author, body),
                         mediaTitle = title,
@@ -246,7 +290,11 @@ internal class CommunityCommentScrapers(
                         sourceGroup = SourceGroups.COMMUNITY,
                         commentUrl = fullUrl,
                         commentTimestamp = created,
-                        hasSpoiler = rawBody.contains("spoiler", ignoreCase = true) || rawBody.contains(">!")
+                        hasSpoiler = rawBody.contains("spoiler", ignoreCase = true) || rawBody.contains(">!"),
+                        siteId = "reddit",
+                        rawDateText = obj.optLong("created_utc", 0L).takeIf { it > 0L }?.toString().orEmpty(),
+                        likesCount = score,
+                        siteMetaJson = extras
                     )
                 }.take(10)
             }
@@ -284,6 +332,15 @@ internal class CommunityCommentScrapers(
                             } else {
                                 "https://www.reddit.com/r/$subName"
                             }
+                            val score = obj.optLong("score", obj.optLong("ups", 0L)).coerceAtLeast(0L)
+                            val commentId = obj.optString("id", "")
+                            val extras = SiteSchemaIds.encodeMetaJson(
+                                buildMap {
+                                    put("subreddit", "r/$subName")
+                                    put("score", score.toString())
+                                    if (commentId.isNotBlank()) put("commentId", commentId)
+                                }
+                            )
                             collected.add(
                                 AggregatedCommentEntity(
                                     id = ScraperUtils.hashId("reddit.com", fullUrl, author, body),
@@ -296,7 +353,11 @@ internal class CommunityCommentScrapers(
                                     sourceGroup = SourceGroups.COMMUNITY,
                                     commentUrl = fullUrl,
                                     commentTimestamp = created,
-                                    hasSpoiler = rawBody.contains("spoiler", ignoreCase = true) || rawBody.contains(">!")
+                                    hasSpoiler = rawBody.contains("spoiler", ignoreCase = true) || rawBody.contains(">!"),
+                                    siteId = "reddit",
+                                    rawDateText = obj.optLong("created_utc", 0L).takeIf { it > 0L }?.toString().orEmpty(),
+                                    likesCount = score,
+                                    siteMetaJson = extras
                                 )
                             )
                         }
@@ -380,6 +441,8 @@ internal class CommunityCommentScrapers(
                       id
                       spoiler
                       submissionDate
+                      authorRating
+                      helpfulness { upVotes downVotes }
                       author { nickName }
                       summary { originalText }
                       text { originalText { plainText } }
@@ -436,6 +499,22 @@ internal class CommunityCommentScrapers(
                         val revId = node.optString("id", "")
                         val reviewUrl = if (revId.isNotBlank()) "https://www.imdb.com/review/$revId/" else "https://www.imdb.com/title/$imdbId/reviews/"
 
+                        val helpfulObj = node.optJSONObject("helpfulness")
+                        val upVotes = helpfulObj?.optLong("upVotes", 0L)?.coerceAtLeast(0L) ?: 0L
+                        val downVotes = helpfulObj?.optLong("downVotes", 0L)?.coerceAtLeast(0L)
+                        val authorRating = node.optDouble("authorRating", Double.NaN)
+                            .takeIf { !it.isNaN() && it in 1.0..10.0 }
+                        val extras = SiteSchemaIds.encodeMetaJson(
+                            buildMap {
+                                if (summary.isNotBlank()) put("headline", summary.take(120))
+                                if (upVotes > 0L) put("helpfulUp", upVotes.toString())
+                                if (downVotes != null && downVotes > 0L) put("helpfulDown", downVotes.toString())
+                                if (downVotes != null && (upVotes + downVotes) > 0L) put("helpfulTotal", (upVotes + downVotes).toString())
+                                if (authorRating != null) put("authorRating", authorRating.toString())
+                                if (revId.isNotBlank()) put("reviewId", revId)
+                            }
+                        )
+
                         AggregatedCommentEntity(
                             id = ScraperUtils.hashId("imdb.com", reviewUrl, author, combined),
                             mediaTitle = mediaTitle,
@@ -447,7 +526,12 @@ internal class CommunityCommentScrapers(
                             sourceGroup = SourceGroups.COMMUNITY,
                             commentUrl = reviewUrl,
                             commentTimestamp = ScraperUtils.parseIsoTimestamp(dateStr),
-                            hasSpoiler = spoiler
+                            hasSpoiler = spoiler,
+                            siteId = "imdb",
+                            rawDateText = dateStr.take(60),
+                            likesCount = upVotes,
+                            userRating = authorRating,
+                            siteMetaJson = extras
                         )
                     }
                 }
@@ -496,6 +580,21 @@ internal class CommunityCommentScrapers(
                         val reviewUrl = if (revId.isNotBlank()) "https://www.imdb.com/review/$revId/" else pageUrl
 
                         if (combined.length >= 15) {
+                            val helpfulObj = node.optJSONObject("helpfulness")
+                            val upVotes = helpfulObj?.optLong("upVotes", 0L)?.coerceAtLeast(0L) ?: 0L
+                            val downVotes = helpfulObj?.optLong("downVotes", 0L)?.coerceAtLeast(0L)
+                            val authorRating = node.optDouble("authorRating", Double.NaN)
+                                .takeIf { !it.isNaN() && it in 1.0..10.0 }
+                            val extras = SiteSchemaIds.encodeMetaJson(
+                                buildMap {
+                                    if (summaryText.isNotBlank()) put("headline", summaryText.take(120))
+                                    if (upVotes > 0L) put("helpfulUp", upVotes.toString())
+                                    if (downVotes != null && downVotes > 0L) put("helpfulDown", downVotes.toString())
+                                    if (downVotes != null && (upVotes + downVotes) > 0L) put("helpfulTotal", (upVotes + downVotes).toString())
+                                    if (authorRating != null) put("authorRating", authorRating.toString())
+                                    if (revId.isNotBlank()) put("reviewId", revId)
+                                }
+                            )
                             collected.add(
                                 AggregatedCommentEntity(
                                     id = ScraperUtils.hashId("imdb.com", reviewUrl, author, combined),
@@ -508,7 +607,12 @@ internal class CommunityCommentScrapers(
                                     sourceGroup = SourceGroups.COMMUNITY,
                                     commentUrl = reviewUrl,
                                     commentTimestamp = ScraperUtils.parseIsoTimestamp(dateStr),
-                                    hasSpoiler = spoiler
+                                    hasSpoiler = spoiler,
+                                    siteId = "imdb",
+                                    rawDateText = dateStr.take(60),
+                                    likesCount = upVotes,
+                                    userRating = authorRating,
+                                    siteMetaJson = extras
                                 )
                             )
                         }

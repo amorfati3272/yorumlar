@@ -1,0 +1,143 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             isValidId(data.userId) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             (!('contributorHandle' in data) || (data.contributorHandle is string && data.contributorHandle.size() <= 40)) &&
+             data.totalSharedCount is int && data.totalSharedCount >= 0 && data.totalSharedCount <= 1000000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSiteComment(data, siteId) {
+      return data.siteId is string &&
+             data.siteId == siteId &&
+             isValidId(data.siteId) &&
+             data.sourceName is string && data.sourceName.size() >= 1 && data.sourceName.size() <= 80 &&
+             data.sourceDomain is string && data.sourceDomain.size() >= 1 && data.sourceDomain.size() <= 120 &&
+             data.sourceGroup in ['STREAMING', 'COMMUNITY', 'CUSTOM'] &&
+             data.contributorUid is string && data.contributorUid == request.auth.uid &&
+             data.visibility == 'shared' &&
+             data.mediaKey is string && data.mediaKey.size() >= 1 && data.mediaKey.size() <= 160 &&
+             data.mediaTitle is string && data.mediaTitle.size() >= 1 && data.mediaTitle.size() <= 160 &&
+             (!('imdbId' in data) || (data.imdbId is string && data.imdbId.size() <= 32)) &&
+             data.episodeLabel is string && data.episodeLabel.size() >= 1 && data.episodeLabel.size() <= 80 &&
+             data.commentUrl is string && data.commentUrl.size() <= 600 &&
+             data.bodyText is string && data.bodyText.size() >= 1 && data.bodyText.size() <= 2000 &&
+             data.rawUsername is string && data.rawUsername.size() >= 1 && data.rawUsername.size() <= 80 &&
+             data.rawDateText is string && data.rawDateText.size() <= 80 &&
+             data.commentTimestampMs is int && data.commentTimestampMs >= 0 &&
+             data.likesCount is int && data.likesCount >= 0 && data.likesCount <= 100000000 &&
+             data.repliesCount is int && data.repliesCount >= 0 && data.repliesCount <= 100000000 &&
+             (!('userRating' in data) || (data.userRating is number && data.userRating >= 0 && data.userRating <= 10)) &&
+             data.spoilerFlag is bool &&
+             data.sentimentLabel in ['POSITIVE', 'NEUTRAL', 'NEGATIVE', 'UNANALYZED'] &&
+             data.moodTag is string && data.moodTag.size() <= 60 &&
+             (!('siteSpecificFields' in data) || (data.siteSpecificFields is map && data.siteSpecificFields.size() <= 24)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Owner-isolated user contributor profile (no PII)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'totalSharedCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'contributorHandle', 'totalSharedCount', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming(), userId) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'contributorHandle', 'totalSharedCount', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // Per-site live shared comments partitioned by {siteId}
+    match /site_comments/{siteId}/entries/{entryId} {
+      // Signed-in users can read shared media comments, check non-existent IDs before create, or read their own entries
+      allow get: if isSignedIn() &&
+                    isValidId(siteId) &&
+                    isValidId(entryId) &&
+                    (resource == null || existing().visibility == 'shared' || existing().contributorUid == request.auth.uid);
+
+      // Client queries MUST include whereEqualTo("visibility", "shared") (or contributorUid == uid)
+      allow list: if isSignedIn() &&
+                     (resource.data.visibility == 'shared' || resource.data.contributorUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(siteId) &&
+                       isValidId(entryId) &&
+                       isValidSiteComment(incoming(), siteId) &&
+                       incoming().keys().hasAll([
+                         'siteId', 'sourceName', 'sourceDomain', 'sourceGroup',
+                         'contributorUid', 'visibility', 'mediaKey', 'mediaTitle',
+                         'episodeLabel', 'commentUrl', 'bodyText', 'rawUsername',
+                         'rawDateText', 'commentTimestampMs', 'likesCount', 'repliesCount',
+                         'spoilerFlag', 'sentimentLabel', 'moodTag',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'siteId', 'sourceName', 'sourceDomain', 'sourceGroup',
+                         'contributorUid', 'visibility', 'mediaKey', 'mediaTitle',
+                         'imdbId', 'episodeLabel', 'commentUrl', 'bodyText', 'rawUsername',
+                         'rawDateText', 'commentTimestampMs', 'likesCount', 'repliesCount',
+                         'userRating', 'spoilerFlag', 'sentimentLabel', 'moodTag',
+                         'siteSpecificFields', 'createdAt', 'updatedAt'
+                       ]);
+
+      allow update: if isSignedIn() &&
+                       isValidId(siteId) &&
+                       isValidId(entryId) &&
+                       isValidSiteComment(incoming(), siteId) &&
+                       existing().contributorUid == request.auth.uid &&
+                       incoming().contributorUid == existing().contributorUid &&
+                       incoming().siteId == existing().siteId &&
+                       incoming().sourceName == existing().sourceName &&
+                       incoming().sourceDomain == existing().sourceDomain &&
+                       incoming().sourceGroup == existing().sourceGroup &&
+                       incoming().visibility == existing().visibility &&
+                       incoming().mediaKey == existing().mediaKey &&
+                       incoming().mediaTitle == existing().mediaTitle &&
+                       incoming().episodeLabel == existing().episodeLabel &&
+                       incoming().commentUrl == existing().commentUrl &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'bodyText', 'rawUsername', 'rawDateText', 'commentTimestampMs',
+                         'likesCount', 'repliesCount', 'userRating', 'spoilerFlag',
+                         'sentimentLabel', 'moodTag',
+                         'siteSpecificFields', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(siteId) &&
+                       isValidId(entryId) &&
+                       existing().contributorUid == request.auth.uid;
+    }
+  }
+}

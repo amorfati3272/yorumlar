@@ -1,5 +1,6 @@
 package com.example.data.network
 
+import com.example.data.cloud.SiteSchemaIds
 import com.example.data.local.AggregatedCommentEntity
 import com.example.data.local.ScrapingTargetEntity
 import com.example.data.local.SourceGroups
@@ -173,8 +174,20 @@ internal class PortalCommentScrapers(
                         val author = obj.optString("author", "")
                             .ifBlank { obj.optJSONObject("author_details")?.optString("username").orEmpty() }
                             .ifBlank { "TMDBUser" }
-                        val created = ScraperUtils.parseIsoTimestamp(obj.optString("created_at", ""))
+                        val authorDetails = obj.optJSONObject("author_details")
+                        val authorRating = authorDetails?.optDouble("rating", Double.NaN)
+                            ?.takeIf { !it.isNaN() && it in 0.5..10.0 }
+                        val username = authorDetails?.optString("username").orEmpty()
+                        val createdRaw = obj.optString("created_at", "")
+                        val created = ScraperUtils.parseIsoTimestamp(createdRaw)
                         val url = obj.optString("url", "https://www.themoviedb.org/$mediaType/$tmdbId/reviews")
+                        val extras = SiteSchemaIds.encodeMetaJson(
+                            buildMap {
+                                put("lang", lang.substringBefore("-"))
+                                if (username.isNotBlank()) put("username", username)
+                                if (authorRating != null) put("authorRating", authorRating.toString())
+                            }
+                        )
                         collected.add(
                             AggregatedCommentEntity(
                                 id = ScraperUtils.hashId("themoviedb.org", url, author, clean),
@@ -187,7 +200,11 @@ internal class PortalCommentScrapers(
                                 sourceGroup = SourceGroups.COMMUNITY,
                                 commentUrl = url,
                                 commentTimestamp = created,
-                                hasSpoiler = rawContent.contains("spoiler", ignoreCase = true)
+                                hasSpoiler = rawContent.contains("spoiler", ignoreCase = true),
+                                siteId = "tmdb",
+                                rawDateText = createdRaw.take(60),
+                                userRating = authorRating,
+                                siteMetaJson = extras
                             )
                         )
                     }
@@ -263,11 +280,29 @@ internal class PortalCommentScrapers(
                         val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
                         val comment = CommentHtmlParser.cleanCommentText(obj.optString("comment", ""))
                         if (comment.length < 12 || CommentHtmlParser.isNoiseOrBoilerplateComment(comment)) return@mapNotNull null
-                        val user = obj.optJSONObject("user")?.optString("username", "TraktUser") ?: "TraktUser"
-                        val createdAt = ScraperUtils.parseIsoTimestamp(obj.optString("created_at", ""))
+                        val userObj = obj.optJSONObject("user")
+                        val user = userObj?.optString("username", "TraktUser") ?: "TraktUser"
+                        val isVip = userObj?.optBoolean("vip", false) == true
+                        val createdRaw = obj.optString("created_at", "")
+                        val createdAt = ScraperUtils.parseIsoTimestamp(createdRaw)
                         val spoiler = obj.optBoolean("spoiler", false)
+                        val likes = obj.optLong("likes", 0L).coerceAtLeast(0L)
+                        val replies = obj.optLong("replies", 0L).coerceAtLeast(0L)
+                        val userRating = obj.optDouble("user_rating", Double.NaN)
+                            .takeIf { !it.isNaN() && it in 1.0..10.0 }
+                        val isReview = obj.optBoolean("review", false)
                         val id = obj.optLong("id", idx.toLong())
                         val commentUrl = "https://trakt.tv/comments/$id"
+                        val extras = SiteSchemaIds.encodeMetaJson(
+                            buildMap {
+                                put("username", user)
+                                if (likes > 0L) put("likes", likes.toString())
+                                if (replies > 0L) put("replies", replies.toString())
+                                if (userRating != null) put("userRating", userRating.toString())
+                                if (isReview) put("review", "true")
+                                if (isVip) put("isVip", "true")
+                            }
+                        )
                         AggregatedCommentEntity(
                             id = ScraperUtils.hashId("trakt", commentUrl, user, comment),
                             mediaTitle = title,
@@ -279,7 +314,13 @@ internal class PortalCommentScrapers(
                             sourceGroup = SourceGroups.COMMUNITY,
                             commentUrl = commentUrl,
                             commentTimestamp = createdAt,
-                            hasSpoiler = spoiler
+                            hasSpoiler = spoiler,
+                            siteId = "trakt",
+                            rawDateText = createdRaw.take(60),
+                            likesCount = likes,
+                            repliesCount = replies,
+                            userRating = userRating,
+                            siteMetaJson = extras
                         )
                     }
                 }
@@ -562,6 +603,15 @@ internal class PortalCommentScrapers(
                             .ifBlank { "ekşi yazarı" }
                         val dateText = li.selectFirst(".entry-date")?.text().orEmpty()
                         val entryLink = li.selectFirst(".entry-date")?.absUrl("href").orEmpty().ifBlank { fetch.finalUrl }
+                        val entryId = li.attr("data-id").trim()
+                        val favCount = li.attr("data-favorite-count").trim().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                        val extras = SiteSchemaIds.encodeMetaJson(
+                            buildMap {
+                                if (entryId.isNotBlank()) put("entryId", entryId)
+                                if (favCount > 0L) put("favoriteCount", favCount.toString())
+                                put("lang", "tr")
+                            }
+                        )
                         AggregatedCommentEntity(
                             id = ScraperUtils.hashId("eksisozluk.com", entryLink, author, body),
                             mediaTitle = displayTitle,
@@ -573,7 +623,11 @@ internal class PortalCommentScrapers(
                             sourceGroup = target.sourceGroup,
                             commentUrl = entryLink,
                             commentTimestamp = ScraperUtils.parseFlexibleTimestamp(dateText),
-                            hasSpoiler = body.contains("spoiler", ignoreCase = true)
+                            hasSpoiler = body.contains("spoiler", ignoreCase = true),
+                            siteId = "eksisozluk",
+                            rawDateText = dateText.take(60),
+                            likesCount = favCount,
+                            siteMetaJson = extras
                         )
                     }
                     if (entries.isNotEmpty()) {
@@ -704,8 +758,19 @@ internal class PortalCommentScrapers(
                 val cleanText = CommentHtmlParser.cleanCommentText(Jsoup.parse(rawContent).text())
                 if (cleanText.length < 12 || CommentHtmlParser.isNoiseOrBoilerplateComment(cleanText)) return@mapNotNull null
                 val author = obj.optString("author_name", "Anonim").ifBlank { "Anonim" }
-                val date = ScraperUtils.parseIsoTimestamp(obj.optString("date_gmt", obj.optString("date", "")))
+                val dateRaw = obj.optString("date_gmt", obj.optString("date", ""))
+                val date = ScraperUtils.parseIsoTimestamp(dateRaw)
                 val link = obj.optString("link", postLink)
+                val wpId = obj.optLong("id", 0L)
+                val wpParent = obj.optLong("parent", 0L)
+                val authorUrl = obj.optString("author_url", "")
+                val extras = SiteSchemaIds.encodeMetaJson(
+                    buildMap {
+                        if (wpId > 0L) put("commentId", wpId.toString())
+                        if (wpParent > 0L) put("parentId", wpParent.toString())
+                        if (authorUrl.isNotBlank()) put("authorUrl", authorUrl.take(200))
+                    }
+                )
                 AggregatedCommentEntity(
                     id = ScraperUtils.hashId(cleanDomain, link, author, cleanText),
                     mediaTitle = title,
@@ -717,7 +782,10 @@ internal class PortalCommentScrapers(
                     sourceGroup = sourceGroup,
                     commentUrl = link,
                     commentTimestamp = date,
-                    hasSpoiler = cleanText.contains("spoiler", ignoreCase = true)
+                    hasSpoiler = cleanText.contains("spoiler", ignoreCase = true),
+                    siteId = SiteSchemaIds.normalizeSiteId("", cleanDomain, sourceName),
+                    rawDateText = dateRaw.take(60),
+                    siteMetaJson = extras
                 )
             }
         }

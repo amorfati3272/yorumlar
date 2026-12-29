@@ -40,6 +40,20 @@ class AppSmokeCrashTest {
                     summary = "A chemistry teacher turns to crime."
                 )
             )
+            db.mediaLibraryDao().upsert(
+                MediaItemEntity(
+                    id = "tt1375666",
+                    title = "Inception",
+                    originalTitle = "Inception",
+                    mediaType = "MOVIE",
+                    year = "2010",
+                    posterUrl = "https://example.com/inc.jpg",
+                    imdbId = "tt1375666",
+                    rating = 8.8,
+                    genresCsv = "Sci-Fi,Action",
+                    summary = "A thief enters dreams to plant an idea."
+                )
+            )
             db.commentDao().upsertAll(
                 listOf(
                     AggregatedCommentEntity(
@@ -80,8 +94,13 @@ class AppSmokeCrashTest {
 
         composeRule.waitForIdle()
 
-        // App starts on Discover (swapped with Feed) and has no Settings shortcut button
+        // App starts on Discover (swapped with Feed), has no Settings shortcut, and search starts collapsed behind top button
         composeRule.onNodeWithTag("discover_catalogs_settings_btn").assertDoesNotExist()
+        composeRule.onNodeWithTag("discover_search_toggle_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("discover_search_input").assertExists()
+        composeRule.onNodeWithTag("discover_search_toggle_btn").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("decision_assistant_toggle").performClick()
         composeRule.waitForIdle()
 
@@ -113,6 +132,25 @@ class AppSmokeCrashTest {
         composeRule.onNodeWithTag("add_menu_toggle_compare").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("compare_dock_clear_btn").performClick()
+        composeRule.waitForIdle()
+
+        // Test Library search toggle button and open both TV show and Movie detail screens with hero banners
+        composeRule.onNodeWithTag("library_search_toggle_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("library_metadata_search_input").assertExists()
+        composeRule.onNodeWithTag("library_search_toggle_btn").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("media_card_tt0903747").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("series_back_button").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("library_media_grid")
+            .performScrollToNode(hasTestTag("media_card_tt1375666"))
+        composeRule.onNodeWithTag("media_card_tt1375666").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("series_back_button").performClick()
         composeRule.waitForIdle()
 
         // Navigate to Game Hub, open each game tile, then navigate back to Hub

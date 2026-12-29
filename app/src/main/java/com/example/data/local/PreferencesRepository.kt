@@ -35,7 +35,8 @@ data class UserPreferences(
     val ratingGuesserBestScore: Int = 0,
     val dailyChallengeDate: String = "",
     val dailyChallengeResultsCsv: String = "",
-    val hiddenMediaTitles: Set<String> = emptySet()
+    val hiddenMediaTitles: Set<String> = emptySet(),
+    val cloudAutoSyncEnabled: Boolean = true
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -62,6 +63,7 @@ class PreferencesRepository(private val context: Context) {
         val CATALOGS_TRAKT_LB_V1 = booleanPreferencesKey("catalogs_trakt_lb_v1")
         val CATALOGS_CINEMETA_DEFAULT_V2 = booleanPreferencesKey("catalogs_cinemeta_default_v2")
         val COMMUNITY_TRAKT_LB_ONLY_V2 = booleanPreferencesKey("community_trakt_lb_only_v2")
+        val CLOUD_AUTO_SYNC_ENABLED = booleanPreferencesKey("cloud_auto_sync_enabled")
     }
 
     val preferences: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -87,7 +89,8 @@ class PreferencesRepository(private val context: Context) {
             ratingGuesserBestScore = prefs[Keys.RATING_GUESSER_BEST_SCORE] ?: 0,
             dailyChallengeDate = prefs[Keys.DAILY_CHALLENGE_DATE] ?: "",
             dailyChallengeResultsCsv = prefs[Keys.DAILY_CHALLENGE_RESULTS] ?: "",
-            hiddenMediaTitles = prefs[Keys.HIDDEN_MEDIA_TITLES] ?: emptySet()
+            hiddenMediaTitles = prefs[Keys.HIDDEN_MEDIA_TITLES] ?: emptySet(),
+            cloudAutoSyncEnabled = prefs[Keys.CLOUD_AUTO_SYNC_ENABLED] ?: true
         )
     }
 
@@ -105,6 +108,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setCheckIntervalHours(hours: Int) {
         context.dataStore.edit { it[Keys.CHECK_INTERVAL_HOURS] = hours }
+    }
+
+    suspend fun setCloudAutoSyncEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.CLOUD_AUTO_SYNC_ENABLED] = enabled }
     }
 
     suspend fun setApiKeys(

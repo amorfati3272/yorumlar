@@ -163,7 +163,7 @@ internal class DiscoverCatalogFetcher(
                             lastEpisodeLabel = if (isTv) "S01E01" else null,
                             isTracked = false
                         )
-                    }
+                    }.distinctBy { it.id }
                 }
             }.getOrDefault(emptyList())
             if (apiItems.isNotEmpty()) return apiItems
@@ -317,7 +317,7 @@ internal class DiscoverCatalogFetcher(
                     lastEpisodeLabel = if (isTv) "S01E01" else null,
                     isTracked = false
                 )
-            }
+            }.distinctBy { it.id }
         }
     }.getOrDefault(emptyList())
 
@@ -330,7 +330,7 @@ internal class DiscoverCatalogFetcher(
             val mediaTypeRaw = obj.optString("media_type", "")
             if (mediaTypeRaw != "tv" && mediaTypeRaw != "movie") return@mapNotNull null
             parseTmdbCatalogItem(obj, isTv = mediaTypeRaw == "tv", preferTurkish = preferTurkish)
-        }
+        }.distinctBy { it.id }
     }.getOrDefault(emptyList())
 
     private fun fetchTmdbNetworkShows(networkIds: String, preferTurkish: Boolean): List<MediaItemEntity> = runCatching {
@@ -342,7 +342,7 @@ internal class DiscoverCatalogFetcher(
         (0 until minOf(results.length(), 18)).mapNotNull { i ->
             val obj = results.optJSONObject(i) ?: return@mapNotNull null
             parseTmdbCatalogItem(obj, isTv = true, preferTurkish = preferTurkish)
-        }
+        }.distinctBy { it.id }
     }.getOrDefault(emptyList())
 
     private fun fetchTmdbGenreMovies(genreIds: String, preferTurkish: Boolean): List<MediaItemEntity> = runCatching {
@@ -354,7 +354,7 @@ internal class DiscoverCatalogFetcher(
         (0 until minOf(results.length(), 18)).mapNotNull { i ->
             val obj = results.optJSONObject(i) ?: return@mapNotNull null
             parseTmdbCatalogItem(obj, isTv = false, preferTurkish = preferTurkish)
-        }
+        }.distinctBy { it.id }
     }.getOrDefault(emptyList())
 
     private fun parseTmdbCatalogItem(obj: JSONObject, isTv: Boolean, preferTurkish: Boolean): MediaItemEntity? {
@@ -436,8 +436,9 @@ internal class DiscoverCatalogFetcher(
                 )
             }
             shows.sortedByDescending { (weight, item) -> weight * 10 + ((item.rating ?: 0.0) * 10).toInt() }
-                .take(24)
                 .map { it.second }
+                .distinctBy { it.id }
+                .take(24)
         }
     }.getOrDefault(emptyList())
 
@@ -480,10 +481,10 @@ internal class DiscoverCatalogFetcher(
                     summary = summary,
                     isTracked = false
                 )
-            }
+            }.distinctBy { it.id }
         }
         if (rssItems.isNotEmpty()) return@runCatching rssItems
-        searchItunesMovies("2025")
+        searchItunesMovies("2025").distinctBy { it.id }
     }.getOrDefault(emptyList())
 
     private fun fetchAiringToday(): List<AiringTodayItem> = runCatching {
@@ -524,7 +525,10 @@ internal class DiscoverCatalogFetcher(
                     season = season,
                     number = number
                 )
-            }.distinctBy { "${it.showTitle}_${it.episodeCode}" }.take(15)
+            }
+                .distinctBy { "${it.showTitle}_${it.episodeCode}" }
+                .distinctBy { it.id }
+                .take(15)
         }
     }.getOrDefault(emptyList())
 }

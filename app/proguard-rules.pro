@@ -4,8 +4,19 @@
 
 # Room entities, DAOs, and generated database classes
 -keep class com.example.data.local.** { *; }
--keep class * extends androidx.room.RoomDatabase
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keepclassmembers class * {
+    @androidx.room.* <methods>;
+}
 -dontwarn androidx.room.paging.**
+
+# ViewModels instantiated via reflection
+-keep class com.example.ui.viewmodel.YorumlarViewModel {
+    public <init>(android.app.Application);
+}
+-keep class * extends androidx.lifecycle.ViewModel {
+    public <init>(...);
+}
 
 # WorkManager workers instantiated via reflection
 -keep class com.example.worker.CommentMonitorWorker { *; }

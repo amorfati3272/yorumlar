@@ -299,13 +299,30 @@ class SentimentAnalyzerService {
         )
     }
 
-    fun looksTurkish(text: String): Boolean {
-        if (text.isBlank()) return true
-        val lower = text.lowercase()
-        val hasTrChars = lower.any { it in "çğıöşü" }
-        val trWords = listOf(" bir ", " ve ", " için ", " olan ", " ile ", " bu ", " olarak ", " ancak ")
-        val trWordHits = trWords.count { lower.contains(it) }
-        return (hasTrChars && trWordHits >= 1) || trWordHits >= 2
+    fun looksTurkish(text: String): Boolean = isLikelyTurkish(text)
+
+    companion object {
+        private val TURKISH_ONLY_CHARS = charArrayOf('ğ', 'ş', 'ı')
+        private val TURKISH_DIACRITICS = charArrayOf('ç', 'ğ', 'ı', 'ö', 'ş', 'ü')
+        private val TURKISH_COMMENT_WORDS = Regex(
+            "(?i)\\b(bir|ve|için|icin|olan|ile|bu|çok|cok|ama|gibi|dizi|film|bölüm|bolum|sezon|" +
+                "harika|efsane|mükemmel|mukemmel|güzel|guzel|kötü|kotu|berbat|sıkıcı|sikici|" +
+                "oyunculuk|sonu|bence|kesinlikle|izleyin|bakalım|bakalim|başlayalım|baslayalim|" +
+                "anlamıyorum|anlamiyorum|sevdim|böyle|boyle|daha|değil|degil|kadar|falan|" +
+                "gerçekten|gercekten|olmuş|olmus|varmı|niye|neden|yine|bile|türkçe|altyazı|" +
+                "dublaj|izledikçe|süper|saçma|harbi|kral|adam|kadın|kadin|çocuk|cocuk|yani|artık)\\b"
+        )
+
+        fun isLikelyTurkish(text: String): Boolean {
+            if (text.isBlank()) return true
+            if (text.contains('İ')) return true
+            val lower = text.lowercase(java.util.Locale.forLanguageTag("tr-TR"))
+            // ğ, ş, and dotless ı do not appear in English prose
+            if (lower.any { it in TURKISH_ONLY_CHARS }) return true
+            val diacriticCount = lower.count { it in TURKISH_DIACRITICS }
+            val wordHits = TURKISH_COMMENT_WORDS.findAll(lower).count()
+            return diacriticCount >= 2 || wordHits >= 2 || (diacriticCount >= 1 && wordHits >= 1)
+        }
     }
 
     suspend fun translateTextsToTurkish(items: Map<String, String>): Map<String, String> {

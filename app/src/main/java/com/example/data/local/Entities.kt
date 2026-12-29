@@ -67,7 +67,13 @@ data class AggregatedCommentEntity(
     val aiSummaryNote: String = "",
     val isFavorite: Boolean = false,
     val isSeenInFeed: Boolean = false,
-    val translatedContentTr: String = ""
+    val translatedContentTr: String = "",
+    val siteId: String = "",
+    val rawDateText: String = "",
+    val likesCount: Long = 0L,
+    val repliesCount: Long = 0L,
+    val userRating: Double? = null,
+    val siteMetaJson: String = ""
 )
 
 @Entity(tableName = "sentiment_snapshots")

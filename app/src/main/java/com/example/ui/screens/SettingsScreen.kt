@@ -97,6 +97,7 @@ import com.example.ui.components.AddCustomSourceDialog
 import com.example.ui.components.EditSourceDomainDialog
 import com.example.ui.components.SourceTargetCard
 import com.example.ui.components.requiresCloudflareVerification
+import com.example.ui.viewmodel.CloudSyncUiState
 import com.example.worker.NotificationHelper
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -125,6 +126,11 @@ fun SettingsScreen(
     onSaveApiKeys: (tmdb: String, tvdb: String, omdb: String, trakt: String) -> Unit,
     onSendTestNotification: () -> Unit,
     onClearFeed: () -> Unit,
+    cloudSyncState: CloudSyncUiState = CloudSyncUiState(),
+    onSignInWithGoogle: () -> Unit = {},
+    onSignOutFromGoogle: () -> Unit = {},
+    onSetCloudAutoSyncEnabled: (Boolean) -> Unit = {},
+    onSyncSharedCommentsNow: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -649,7 +655,12 @@ fun SettingsScreen(
                         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     },
                     onSaveApiKeys = onSaveApiKeys,
-                    onOpenClearFeedDialog = { showClearFeedDialog = true }
+                    onOpenClearFeedDialog = { showClearFeedDialog = true },
+                    cloudSyncState = cloudSyncState,
+                    onSignInWithGoogle = onSignInWithGoogle,
+                    onSignOutFromGoogle = onSignOutFromGoogle,
+                    onSetCloudAutoSyncEnabled = onSetCloudAutoSyncEnabled,
+                    onSyncSharedCommentsNow = onSyncSharedCommentsNow
                 )
             }
         }

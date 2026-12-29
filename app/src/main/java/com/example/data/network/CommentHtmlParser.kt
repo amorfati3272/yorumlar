@@ -1,5 +1,6 @@
 package com.example.data.network
 
+import com.example.data.cloud.SiteSchemaIds
 import com.example.data.local.AggregatedCommentEntity
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -66,9 +67,18 @@ internal class CommentHtmlParser(private val client: OkHttpClient) {
             ".content-txt.review-card-content",
             ".wpd-comment",
             ".wc-comment",
+            ".comments-list .comment-item",
+            ".comments-container .comment-item",
+            ".comment-item",
+            ".ui.comments .comment",
+            "#comments-list > li",
+            "#comments-list .comment",
             ".comment-box",
             ".yorum-box",
             ".yorum-satir",
+            ".yorum-kutu",
+            ".yorum-alani .yorum",
+            ".yorumlar-listesi .yorum",
             ".dizi-yorum",
             ".film-yorum",
             "#yorumlar .comment",
@@ -76,6 +86,14 @@ internal class CommentHtmlParser(private val client: OkHttpClient) {
             "ol.commentlist > li",
             "#comments .comment",
             ".yorum-listesi .yorum-item",
+            ".yorum-item",
+            ".dizi-yorum-item",
+            ".post-comment",
+            ".episode-comment",
+            ".comment-entry",
+            ".single-comment",
+            ".comment-row",
+            ".commentlist .depth-1",
             ".yorum-listesi li",
             ".yorumlar .yorum",
             ".comment-body",
@@ -90,24 +108,37 @@ internal class CommentHtmlParser(private val client: OkHttpClient) {
             "form, #respond, .comment-respond, .comment-form, .comment-notes, " +
                 ".comment-form-cookies-consent, .logged-in-as, .must-log-in, .no-comments, " +
                 ".comments-closed, .form-allowed-tags, nav, header, footer, aside, script, style, " +
-                "noscript, .cookie-banner, .cookie-notice, .cookies-notice, .gdpr, " +
-                "[class*=cookie], [id*=cookie], [class*=consent], [id*=consent], " +
+                "noscript, .cookie-banner, .cookie-notice, .cookies-notice, .cookie-popup, .cookie-bar, " +
+                ".cookie-modal, #cookie-law-info-bar, .cc-window, .fc-consent-root, #onetrust-consent-sdk, " +
+                ".gdpr, .gdpr-banner, [class*=cookie-banner], [id*=cookie-banner], " +
+                "[class*=consent-banner], [class*=consent-modal], [id*=consent-modal], " +
                 "[class*=captcha], [id*=captcha], .paywall, .privacy-notice"
         ).remove()
 
-        val candidates = selectors.asSequence()
+        val rawCandidates = selectors.asSequence()
             .flatMap { cleanDoc.select(it).asSequence() }
             .distinct()
-            .take(40)
+            .take(120)
             .toList()
 
+        // Avoid double-parsing inner child nodes (e.g. .comment-body inside .comment-item)
+        // by keeping the outermost matched comment element that owns author/date/rating metadata.
+        val candidateSet = rawCandidates.toHashSet()
+        val candidates = rawCandidates.filterNot { el ->
+            el.parents().any { it in candidateSet }
+        }.take(80)
+
         for (el in candidates) {
-            val author = el.selectFirst(
-                ".name, .entry-author, .display-name-link, .audience-reviews__name, " +
-                    "[slot=name], [data-qa=review-critic-link], .meta-title-link, " +
-                    ".c-siteReviewHeader_username, .wpd-comment-author, .wc-comment-author, " +
-                    ".comment-author, .fn, .author, .username, .yorum-yazar, [itemprop=author], h3 a, strong"
-            )?.text()?.trim().orEmpty().ifBlank { "Anonim" }
+            val rawAuthor = el.selectFirst(
+                ".comment-author, .author-name, .user-name, .yorum-yazar, " +
+                    ".wpd-comment-author, .wc-comment-author, .c-siteReviewHeader_username, " +
+                    ".display-name-link, .audience-reviews__name, .entry-author, " +
+                    ".name, .fn, .author, .username, [slot=name], [data-qa=review-critic-link], " +
+                    ".meta-title-link, [itemprop=author], .comment-meta a, h3 a"
+            )?.text()?.trim().orEmpty()
+            val author = rawAuthor
+                .takeIf { it.isNotBlank() && it.length <= 48 && !isInvalidAuthorLabel(it) }
+                ?: "Anonim"
 
             val hasDomSpoilerFlag = el.hasClass("spoiler") ||
                 el.selectFirst(
@@ -119,18 +150,34 @@ internal class CommentHtmlParser(private val client: OkHttpClient) {
             elClean.select(
                 ".contains-spoilers, .spoiler-warning, .spoiler-alert, .spoiler-notice, " +
                     ".spoiler-toggle, .spoiler-btn, .spoiler-header, .warning-spoilers, " +
+                    ".comment-actions, .comment-footer, .comment-reply, .reply-btn, .vote-count, " +
+                    ".comment-meta, .comment-header, .comment-author, .comment-date, " +
                     "summary, [class*=spoiler-warn], [class*=spoiler-alert], [class*=spoiler-notice]"
             ).remove()
 
-            var rawText = elClean.selectFirst(
+            val bodyContainer = elClean.selectFirst(
                 ".hidden-spoilers, .spoiler-content, .spoiler-text, .spoiler-body, .spoiler-box, " +
-                    ".body-text, .collapsible-text, .content, .teaser, .ipc-html-content-inner-div, " +
+                    ".comment-text, .yorum-metin, .yorum-metni, .yorum-icerik, " +
+                    ".body-text, .collapsible-text, .ipc-html-content-inner-div, " +
                     ".text.show-more__control, .audience-reviews__review, [slot=content], [data-qa=review-text], " +
                     ".review-text, .c-siteReview_quote, .review-card-content, .wpd-comment-text, " +
-                    ".wc-comment-text, .comment-content, .comment-text, .yorum-metin, .yorum-metni, " +
-                    ".yorum-icerik, [itemprop=reviewBody], p"
-            )?.text()?.trim().orEmpty()
-                .ifBlank { elClean.ownText().trim() }
+                    ".wc-comment-text, [itemprop=reviewBody], .comment-content, .content, .teaser"
+            )
+            var rawText = when {
+                bodyContainer != null -> {
+                    val paras = bodyContainer.select("p")
+                        .map { it.text().trim() }
+                        .filter { it.isNotBlank() }
+                    if (paras.size > 1) paras.joinToString(" ") else bodyContainer.text().trim()
+                }
+                else -> {
+                    elClean.select("p")
+                        .map { it.text().trim() }
+                        .filter { it.length >= 12 && !isNoiseOrBoilerplateComment(it) }
+                        .joinToString(" ")
+                        .ifBlank { elClean.ownText().trim() }
+                }
+            }
 
             if ((rawText.length < 25 || isSpoilerPlaceholderOnly(rawText)) &&
                 sourceDomain.contains("letterboxd.com", ignoreCase = true)
@@ -151,11 +198,71 @@ internal class CommentHtmlParser(private val client: OkHttpClient) {
 
             val timeText = el.selectFirst(
                 "time, .entry-date, .review-date, .audience-reviews__duration, " +
-                    ".comment-date, .yorum-tarih, .date, [itemprop=datePublished]"
-            )?.let { it.attr("datetime").ifBlank { it.text() } }.orEmpty()
+                    ".comment-date, .comment-time, .yorum-tarih, .yorum-saat, " +
+                    ".tarih, .meta-date, .ago, .timestamp, .date, [data-time], [itemprop=datePublished]"
+            )?.let { it.attr("datetime").ifBlank { it.attr("data-time") }.ifBlank { it.text() } }.orEmpty()
 
             val timestamp = ScraperUtils.parseFlexibleTimestamp(timeText)
             val spoiler = hasDomSpoilerFlag || text.contains("spoiler", ignoreCase = true)
+            val resolvedSiteId = SiteSchemaIds.normalizeSiteId("", sourceDomain, sourceName)
+            val extrasMap = linkedMapOf<String, String>()
+            var parsedRating: Double? = null
+            var parsedLikes = 0L
+
+            // Letterboxd-specific rating (rated-N where N is 1..10 half-stars), rewatch badge, and likes count
+            val ratingEl = el.selectFirst(".rating[class*=rated-]")
+            if (ratingEl != null) {
+                val ratedNum = Regex("rated-(\\d{1,2})").find(ratingEl.className())?.groupValues?.get(1)?.toDoubleOrNull()
+                if (ratedNum != null && ratedNum in 1.0..10.0) {
+                    parsedRating = ratedNum
+                    extrasMap["ratedValue"] = ratedNum.toString()
+                    val textStars = ratingEl.text().trim()
+                    if (textStars.isNotBlank()) extrasMap["ratingText"] = textStars.take(20)
+                }
+            }
+            if (parsedRating == null) {
+                val genericRatingText = el.selectFirst(
+                    "[itemprop=ratingValue], .stareval-note, .c-siteReviewHeader_reviewScore, " +
+                        ".ipl-rating-star__rating, .rating, .score"
+                )?.let { it.attr("content").ifBlank { it.text() } }?.trim().orEmpty()
+                if (genericRatingText.isNotBlank()) {
+                    extrasMap["ratingText"] = genericRatingText.take(24)
+                    val scoreNum = genericRatingText.replace(",", ".").let { s ->
+                        Regex("(\\d+(?:\\.\\d+)?)").find(s)?.groupValues?.get(1)?.toDoubleOrNull()
+                    }
+                    if (scoreNum != null) {
+                        when {
+                            resolvedSiteId == "metacritic" -> {
+                                extrasMap["score"] = scoreNum.toString()
+                                parsedRating = if (scoreNum > 10.0) (scoreNum / 10.0).coerceIn(0.0, 10.0) else scoreNum.coerceIn(0.0, 10.0)
+                            }
+                            resolvedSiteId == "beyazperde" || resolvedSiteId == "rottentomatoes" -> {
+                                if (scoreNum in 0.0..5.0) parsedRating = (scoreNum * 2.0).coerceIn(0.0, 10.0)
+                                else if (scoreNum in 0.0..10.0) parsedRating = scoreNum
+                            }
+                            scoreNum in 0.0..10.0 -> parsedRating = scoreNum
+                            scoreNum in 10.0..100.0 -> parsedRating = (scoreNum / 10.0).coerceIn(0.0, 10.0)
+                        }
+                    }
+                }
+            }
+            val likesRaw = el.selectFirst(
+                ".like-link-target[data-count], [data-like-count], .likes-count, .helpful-count, .vote-count, .fav-count"
+            )?.let { it.attr("data-count").ifBlank { it.attr("data-like-count") }.ifBlank { it.text() } }.orEmpty()
+            val likesNum = Regex("(\\d+)").find(likesRaw.replace(",", "").replace(".", ""))?.groupValues?.get(1)?.toLongOrNull()
+            if (likesNum != null && likesNum > 0L) {
+                parsedLikes = likesNum
+                extrasMap["likes"] = likesNum.toString()
+            }
+            if (el.selectFirst(".icon-rewatch") != null) {
+                extrasMap["rewatch"] = "true"
+            }
+            if (el.selectFirst("[data-qa=verified-badge], .verified-badge") != null) {
+                extrasMap["verified"] = "true"
+            }
+            val authorHref = el.selectFirst("a.avatar[href], a.name[href], a.display-name-link[href], .entry-author[href]")
+                ?.absUrl("href").orEmpty()
+            if (authorHref.isNotBlank()) extrasMap["authorUrl"] = authorHref.take(200)
 
             results.add(
                 AggregatedCommentEntity(
@@ -169,16 +276,23 @@ internal class CommentHtmlParser(private val client: OkHttpClient) {
                     sourceGroup = sourceGroup,
                     commentUrl = pageUrl,
                     commentTimestamp = timestamp,
-                    hasSpoiler = spoiler
+                    hasSpoiler = spoiler,
+                    siteId = resolvedSiteId,
+                    rawDateText = timeText.trim().take(60),
+                    likesCount = parsedLikes,
+                    userRating = parsedRating,
+                    siteMetaJson = SiteSchemaIds.encodeMetaJson(extrasMap)
                 )
             )
         }
 
         if (results.isEmpty()) {
+            val resolvedSiteId = SiteSchemaIds.normalizeSiteId("", sourceDomain, sourceName)
             val broadNodes = cleanDoc.select(
-                ".comment-list p, ol.commentlist p, .yorum-listesi p, .yorumlar p, " +
-                    "[class*=comment-body] p, [class*=comment-content] p, [class*=review-body] p, [class*=yorum-metin] p"
-            ).take(20)
+                ".comment-list p, ol.commentlist p, .comments-list p, .yorum-listesi p, .yorumlar p, " +
+                    "[class*=comment-body] p, [class*=comment-content] p, [class*=comment-text] p, " +
+                    "[class*=review-body] p, [class*=yorum-metin] p"
+            ).take(25)
             for (p in broadNodes) {
                 val text = cleanCommentText(p.text())
                 if (text.length < 25) continue
@@ -195,7 +309,8 @@ internal class CommentHtmlParser(private val client: OkHttpClient) {
                         sourceGroup = sourceGroup,
                         commentUrl = pageUrl,
                         commentTimestamp = System.currentTimeMillis(),
-                        hasSpoiler = text.contains("spoiler", ignoreCase = true)
+                        hasSpoiler = text.contains("spoiler", ignoreCase = true),
+                        siteId = resolvedSiteId
                     )
                 )
             }
@@ -246,6 +361,15 @@ internal class CommentHtmlParser(private val client: OkHttpClient) {
                                     val dateStr = node.optString("creationDate", "")
                                         .ifBlank { node.optString("createdAt", "") }
                                         .ifBlank { node.optString("date", "") }
+                                    val ratingVal = node.optDouble("score", node.optDouble("rating", Double.NaN))
+                                        .takeIf { !it.isNaN() && it > 0.0 }
+                                    val normRating = ratingVal?.let { if (it > 10.0) (it / 10.0).coerceIn(0.0, 10.0) else it.coerceIn(0.0, 10.0) }
+                                    val extras = SiteSchemaIds.encodeMetaJson(
+                                        buildMap {
+                                            if (ratingVal != null) put("score", ratingVal.toString())
+                                            if (node.optBoolean("isVerified", false)) put("verified", "true")
+                                        }
+                                    )
                                     found.add(
                                         AggregatedCommentEntity(
                                             id = ScraperUtils.hashId(sourceDomain, pageUrl, author, cleaned),
@@ -259,7 +383,11 @@ internal class CommentHtmlParser(private val client: OkHttpClient) {
                                             commentUrl = pageUrl,
                                             commentTimestamp = ScraperUtils.parseFlexibleTimestamp(dateStr),
                                             hasSpoiler = cleaned.contains("spoiler", ignoreCase = true) ||
-                                                node.optBoolean("isSpoiler", false)
+                                                node.optBoolean("isSpoiler", false),
+                                            siteId = SiteSchemaIds.normalizeSiteId("", sourceDomain, sourceName),
+                                            rawDateText = dateStr.take(60),
+                                            userRating = normRating,
+                                            siteMetaJson = extras
                                         )
                                     )
                                 }
@@ -313,6 +441,15 @@ internal class CommentHtmlParser(private val client: OkHttpClient) {
                                         else -> "Anonim"
                                     }.ifBlank { "Anonim" }
                                     val dateStr = node.optString("datePublished", node.optString("dateCreated", ""))
+                                    val ratingObj = node.optJSONObject("reviewRating")
+                                    val rawRating = ratingObj?.optString("ratingValue", "")?.replace(",", ".")?.toDoubleOrNull()
+                                    val bestRating = ratingObj?.optString("bestRating", "")?.replace(",", ".")?.toDoubleOrNull() ?: 10.0
+                                    val normRating = rawRating?.takeIf { bestRating > 0.0 }?.let { ((it / bestRating) * 10.0).coerceIn(0.0, 10.0) }
+                                    val extras = SiteSchemaIds.encodeMetaJson(
+                                        buildMap {
+                                            if (rawRating != null) put("ratingText", "$rawRating/${bestRating.toInt()}")
+                                        }
+                                    )
                                     found.add(
                                         AggregatedCommentEntity(
                                             id = ScraperUtils.hashId(sourceDomain, pageUrl, author, body),
@@ -325,7 +462,11 @@ internal class CommentHtmlParser(private val client: OkHttpClient) {
                                             sourceGroup = sourceGroup,
                                             commentUrl = pageUrl,
                                             commentTimestamp = ScraperUtils.parseIsoTimestamp(dateStr),
-                                            hasSpoiler = body.contains("spoiler", ignoreCase = true)
+                                            hasSpoiler = body.contains("spoiler", ignoreCase = true),
+                                            siteId = SiteSchemaIds.normalizeSiteId("", sourceDomain, sourceName),
+                                            rawDateText = dateStr.take(60),
+                                            userRating = normRating,
+                                            siteMetaJson = extras
                                         )
                                     )
                                 }
@@ -371,6 +512,68 @@ internal class CommentHtmlParser(private val client: OkHttpClient) {
     }
 
     companion object {
+        private val INVALID_AUTHORS = setOf(
+            "spoiler", "spoiler!", "cevapla", "yanıtla", "reply", "beğen", "like",
+            "yorum", "yorumlar", "comment", "comments", "tarih", "date", "giriş yap",
+            "kayıt ol", "uyarı", "warning", "dikkat", "oku", "read more"
+        )
+
+        private fun isInvalidAuthorLabel(raw: String): Boolean {
+            val lower = raw.trim().lowercase(Locale.forLanguageTag("tr-TR"))
+            return lower in INVALID_AUTHORS || lower.startsWith("bu yorum") || lower.startsWith("cevapla")
+        }
+
+        fun hasWordPressSignals(doc: Document): Boolean {
+            if (doc.selectFirst("link[rel='https://api.w.org/'], meta[name=generator][content*=WordPress]") != null) {
+                return true
+            }
+            val htmlHead = doc.head()?.html().orEmpty().lowercase(Locale.US)
+            return htmlHead.contains("/wp-content/") || htmlHead.contains("/wp-json/")
+        }
+
+        fun findNextCommentsPageUrl(doc: Document, currentUrl: String, allowedHost: String): String? {
+            val allowedRoot = ScraperUtils.rootDomainOf(allowedHost)
+            val currentClean = currentUrl.substringBefore("#")
+
+            fun isValidNext(candidate: String): Boolean {
+                if (candidate.isBlank() || candidate == currentClean) return false
+                if (!candidate.startsWith("http")) return false
+                val host = runCatching { java.net.URI(candidate).host.orEmpty() }.getOrDefault("")
+                if (allowedRoot.isNotBlank() && host.isNotBlank() && ScraperUtils.rootDomainOf(host) != allowedRoot) {
+                    return false
+                }
+                return true
+            }
+
+            // 1. Explicit comment pagination controls inside comment areas
+            val commentNext = doc.select(
+                "#comments a.next, #comments .nav-next a, .comments-container a.next, " +
+                    ".comments-pagination a.next, .comment-navigation a.next, " +
+                    ".comments-list + .pagination a.next, a[href*=comment-page-], a[href*=cpage=]"
+            ).map { it.absUrl("href").substringBefore("#") }
+                .firstOrNull { isValidNext(it) }
+            if (commentNext != null) return commentNext
+
+            // 2. Rel=next / pagination links explicitly carrying page/sayfa query params
+            val relNext = doc.selectFirst("a[rel=next][href]")?.absUrl("href")?.substringBefore("#").orEmpty()
+            if (isValidNext(relNext) && Regex("(?i)(page=|sayfa=|comment-page-|cpage=|/page/\\d+)").containsMatchIn(relNext)) {
+                return relNext
+            }
+
+            // 3. Numbered pagination inside comments section (e.g. page=2 after active page=1)
+            val currentPageMatch = Regex("(?i)(?:page|sayfa|cpage)=(\\d+)").find(currentClean)
+            val currentPage = currentPageMatch?.groupValues?.get(1)?.toIntOrNull() ?: 1
+            val targetPage = currentPage + 1
+            val numberedNext = doc.select(
+                "#comments .pagination a[href], .comments-container .pagination a[href], " +
+                    ".yorumlar .pagination a[href], .comment-pagination a[href]"
+            ).map { it.absUrl("href").substringBefore("#") }
+                .firstOrNull { href ->
+                    isValidNext(href) && Regex("(?i)(?:page|sayfa|cpage)=$targetPage(?:\\b|&|$)").containsMatchIn(href)
+                }
+            return numberedNext
+        }
+
         fun cleanCommentText(raw: String): String {
             if (raw.isBlank()) return ""
             return raw

@@ -431,3 +431,107 @@ fun CloudflarePendingStrip(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ScanDiagnosticsStrip(
+    reports: List<com.example.data.network.SourceScanReport>,
+    isTurkish: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val hitReports = remember(reports) { reports.filter { it.commentCount > 0 }.sortedByDescending { it.commentCount } }
+    val errorReports = remember(reports) {
+        reports.filter { !it.needsCloudflare && it.commentCount == 0 && !it.error.isNullOrBlank() }
+    }
+    if (hitReports.isEmpty() && errorReports.isEmpty()) return
+
+    var showErrors by rememberSaveable(reports.size) { mutableStateOf(hitReports.size <= 2 && errorReports.isNotEmpty()) }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("scan_diagnostics_strip")
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { showErrors = !showErrors },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isTurkish) {
+                        "${hitReports.size} site yorum döndü • ${errorReports.size} site boş/hatalı"
+                    } else {
+                        "${hitReports.size} returned comments • ${errorReports.size} empty/error"
+                    },
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = if (showErrors) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = if (isTurkish) "Tarama detayları" else "Scan diagnostics",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (hitReports.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = if (showErrors && errorReports.isNotEmpty()) 6.dp else 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    hitReports.forEach { rep ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f)
+                        ) {
+                            Text(
+                                text = "${rep.sourceName}: +${rep.commentCount}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = showErrors && errorReports.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    errorReports.forEach { rep ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
+                        ) {
+                            Text(
+                                text = "${rep.sourceName}: ${rep.error.orEmpty().take(26)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

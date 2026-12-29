@@ -81,6 +81,9 @@ class DomainHealthChecker(private val targetDao: ScrapingTargetDao) {
                     val latency = System.currentTimeMillis() - start
                     val finalHost = response.request.url.host
                     val bodySnippet = response.body?.string()?.take(8000).orEmpty()
+                    if (CloudflareCookieStore.isSeizedOrErrorPage(response.request.url.toString(), bodySnippet)) {
+                        return@use null
+                    }
                     val isCf = CloudflareCookieStore.isCloudflareChallenge(
                         response.code,
                         response.headers,

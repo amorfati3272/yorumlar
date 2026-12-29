@@ -171,12 +171,13 @@ internal fun DashboardScanFeedbackStrip(
         }
 
         val hitReports = lastScanReports.filter { it.commentCount > 0 }
-        if (hitReports.isNotEmpty()) {
+        val errorReports = lastScanReports.filter { !it.needsCloudflare && it.commentCount == 0 && !it.error.isNullOrBlank() }
+        if (hitReports.isNotEmpty() || errorReports.isNotEmpty()) {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                items(hitReports, key = { it.targetId }) { rep ->
+                items(hitReports, key = { "hit_${it.targetId}" }) { rep ->
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
@@ -185,6 +186,19 @@ internal fun DashboardScanFeedbackStrip(
                             text = "${rep.sourceName}: +${rep.commentCount}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+                items(errorReports.take(10), key = { "err_${it.targetId}" }) { rep ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
+                    ) {
+                        Text(
+                            text = "${rep.sourceName}: ${rep.error.orEmpty().take(24)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                         )
                     }

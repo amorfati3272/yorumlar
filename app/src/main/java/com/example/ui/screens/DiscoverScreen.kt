@@ -457,7 +457,10 @@ fun DiscoverScreen(
                         }
                     }
                 } else {
-                    items(combinedSearchResults, key = { "search_${it.id}_${it.title}" }) { item ->
+                    items(
+                        combinedSearchResults.distinctBy { "search_${it.id}_${it.title}" },
+                        key = { "search_${it.id}_${it.title}" }
+                    ) { item ->
                         DiscoverSearchResultCard(
                             item = item,
                             isTracked = item.id in trackedIds ||
@@ -558,7 +561,7 @@ fun DiscoverScreen(
                                     .fillMaxWidth()
                                     .testTag("discover_featured_pager")
                             ) { page ->
-                                val hero = featuredItems[page]
+                                val hero = featuredItems.getOrNull(page) ?: return@HorizontalPager
                                 FeaturedHeroCard(
                                     item = hero,
                                     isTracked = hero.id in trackedIds,
@@ -615,7 +618,7 @@ fun DiscoverScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                items(catalog.airingToday, key = { it.id }) { ep ->
+                                items(catalog.airingToday.distinctBy { it.id }, key = { it.id }) { ep ->
                                     AiringTodayCard(
                                         item = ep,
                                         onClick = { onOpenAiringEpisode(ep) }
@@ -627,7 +630,7 @@ fun DiscoverScreen(
                 }
 
                 // Dynamic Cinemeta & Nuvio Catalog Rails
-                items(filteredRows, key = { it.id }) { row ->
+                items(filteredRows.distinctBy { it.id }, key = { it.id }) { row ->
                     DiscoverCatalogRail(
                         row = row,
                         language = language,

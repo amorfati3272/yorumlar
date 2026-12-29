@@ -33,22 +33,34 @@ object CloudflareCookieStore {
             return synchronized(cookieLock) {
                 runCatching {
                     val manager = CookieManager.getInstance() ?: return@runCatching emptyList()
-                    val rawHeader = manager.getCookie(url.toString()) ?: return@runCatching emptyList()
-                    rawHeader.split(";").mapNotNull { part ->
-                        val trimmed = part.trim()
-                        val eqIndex = trimmed.indexOf('=')
-                        if (eqIndex <= 0) return@mapNotNull null
-                        val name = trimmed.substring(0, eqIndex).trim()
-                        val value = trimmed.substring(eqIndex + 1).trim()
-                        runCatching {
-                            Cookie.Builder()
-                                .name(name)
-                                .value(value)
-                                .domain(url.host)
-                                .path("/")
-                                .build()
-                        }.getOrNull()
+                    val byName = LinkedHashMap<String, Cookie>()
+                    val rootHost = ScraperUtils.rootDomainOf(url.host)
+                    val urlsToQuery = buildList {
+                        if (rootHost.isNotBlank() && rootHost != url.host.lowercase()) {
+                            add("https://$rootHost/")
+                        }
+                        add(url.toString())
                     }
+                    for (candidateUrl in urlsToQuery) {
+                        val rawHeader = manager.getCookie(candidateUrl) ?: continue
+                        rawHeader.split(";").forEach { part ->
+                            val trimmed = part.trim()
+                            val eqIndex = trimmed.indexOf('=')
+                            if (eqIndex <= 0) return@forEach
+                            val name = trimmed.substring(0, eqIndex).trim()
+                            val value = trimmed.substring(eqIndex + 1).trim()
+                            if (name.isBlank()) return@forEach
+                            runCatching {
+                                Cookie.Builder()
+                                    .name(name)
+                                    .value(value)
+                                    .domain(url.host)
+                                    .path("/")
+                                    .build()
+                            }.getOrNull()?.let { byName[name] = it }
+                        }
+                    }
+                    byName.values.toList()
                 }.getOrDefault(emptyList())
             }
         }
@@ -63,7 +75,7 @@ object CloudflareCookieStore {
             .followRedirects(true)
             .followSslRedirects(true)
             .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
             .writeTimeout(8, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val orig = chain.request()
@@ -100,15 +112,27 @@ object CloudflareCookieStore {
     fun hasClearanceCookie(domain: String): Boolean {
         val manager = runCatching { CookieManager.getInstance() }.getOrNull() ?: return false
         val cleanDomain = domain.removePrefix("https://").removePrefix("http://").substringBefore("/")
-        val cookieHeader = manager.getCookie("https://$cleanDomain") ?: return false
-        return cookieHeader.contains("cf_clearance=", ignoreCase = true)
+        val rootDomain = ScraperUtils.rootDomainOf(cleanDomain)
+        val directHeader = manager.getCookie("https://$cleanDomain").orEmpty()
+        if (directHeader.contains("cf_clearance=", ignoreCase = true)) return true
+        if (rootDomain.isNotBlank() && !rootDomain.equals(cleanDomain, ignoreCase = true)) {
+            val rootHeader = manager.getCookie("https://$rootDomain").orEmpty()
+            if (rootHeader.contains("cf_clearance=", ignoreCase = true)) return true
+        }
+        return false
     }
+
+    private val TITLE_REGEX = Regex("(?is)<title[^>]*>(.*?)</title>")
 
     fun isCloudflareChallenge(statusCode: Int, headers: Headers, body: String): Boolean {
         val server = headers["Server"].orEmpty().lowercase()
         val cfMitigated = headers["cf-mitigated"].orEmpty().lowercase()
         if (cfMitigated.contains("challenge")) return true
-        val lowerBody = body.take(8000).lowercase()
+
+        val sample = body.take(16_000)
+        val lowerBody = sample.lowercase()
+        val titleText = TITLE_REGEX.find(sample)?.groupValues?.get(1)?.trim()?.lowercase().orEmpty()
+
         if (statusCode == 202 && (
                 lowerBody.contains("awswaf") ||
                     lowerBody.contains("challenge.js") ||
@@ -118,34 +142,94 @@ object CloudflareCookieStore {
         ) {
             return true
         }
-        val hasChallengeMarkers = lowerBody.contains("just a moment") ||
+
+        val hasChallengeTitle = titleText.contains("just a moment") ||
+            titleText.contains("attention required") ||
+            titleText.contains("güvenlik doğrulaması") ||
+            titleText.contains("ddos-guard") ||
+            titleText.contains("security check") ||
+            titleText == "access denied"
+
+        val hasHardChallengeDom = lowerBody.contains("window._cf_chl_opt") ||
+            lowerBody.contains("cf-challenge-running") ||
             lowerBody.contains("cf-browser-verification") ||
-            lowerBody.contains("challenge-platform") ||
-            lowerBody.contains("turnstile") ||
-            lowerBody.contains("güvenlik doğrulaması yapılıyor") ||
-            lowerBody.contains("checking your browser") ||
-            lowerBody.contains("please wait while we verify your access") ||
-            lowerBody.contains("verify you are human") ||
-            lowerBody.contains("verifying you are human") ||
-            lowerBody.contains("human verification") ||
-            lowerBody.contains("pardon our interruption") ||
-            lowerBody.contains("access to this page has been denied") ||
+            lowerBody.contains("id=\"challenge-form\"") ||
+            lowerBody.contains("id='challenge-form'") ||
+            lowerBody.contains("id=\"challenge-running\"") ||
             lowerBody.contains("px-captcha") ||
-            lowerBody.contains("perimeterx") ||
             lowerBody.contains("geo.captcha-delivery.com") ||
-            lowerBody.contains("datadome") ||
-            lowerBody.contains("ddos-guard") ||
             lowerBody.contains("incapsula incident") ||
             lowerBody.contains("sucuri website firewall") ||
             lowerBody.contains("enable javascript and cookies to continue") ||
             lowerBody.contains("attention required! | cloudflare")
-        if (hasChallengeMarkers) return true
-        return (statusCode == 403 || statusCode == 429 || statusCode == 503) &&
-            (server.contains("cloudflare") ||
-                server.contains("ddos-guard") ||
-                server.contains("sucuri") ||
-                headers["CF-RAY"] != null ||
-                headers["X-DataDome"] != null ||
-                headers["X-PX-Blocked"] != null)
+
+        if (hasChallengeTitle || hasHardChallengeDom) return true
+
+        // Avoid false positives on large HTTP 200 pages that merely mention words like
+        // "just a moment", "turnstile", or "human verification" in reviews or login widgets.
+        val isBlockedStatus = statusCode == 403 || statusCode == 429 || statusCode == 503
+        if (isBlockedStatus && (
+                server.contains("cloudflare") ||
+                    server.contains("ddos-guard") ||
+                    server.contains("sucuri") ||
+                    headers["CF-RAY"] != null ||
+                    headers["X-DataDome"] != null ||
+                    headers["X-PX-Blocked"] != null
+                )
+        ) {
+            return true
+        }
+
+        if (body.length <= 28_000) {
+            val hasSoftChallengeMarker = lowerBody.contains("checking your browser") ||
+                lowerBody.contains("please wait while we verify your access") ||
+                lowerBody.contains("güvenlik doğrulaması yapılıyor") ||
+                lowerBody.contains("verify you are human") ||
+                lowerBody.contains("verifying you are human") ||
+                lowerBody.contains("pardon our interruption") ||
+                lowerBody.contains("access to this page has been denied") ||
+                lowerBody.contains("datadome") ||
+                lowerBody.contains("perimeterx") ||
+                lowerBody.contains("/cdn-cgi/challenge-platform/")
+            if (hasSoftChallengeMarker && (isBlockedStatus || statusCode == 200)) return true
+        }
+
+        return false
+    }
+
+    private val SEIZED_HOST_MARKERS = listOf(
+        "alliance4creativity.com",
+        "btk.gov.tr",
+        "tib.gov.tr",
+        "erisimengellendi",
+        "sedoparking.com",
+        "parkingcrew.net",
+        "dan.com",
+        "hugedomains.com"
+    )
+
+    private val SEIZED_OR_ERROR_BODY_MARKERS = listOf(
+        "net::err_name_not_resolved",
+        "net::err_connection",
+        "net::err_timed_out",
+        "net::err_ssl",
+        "web sayfası mevcut değil",
+        "webpage not available",
+        "alliance for creativity",
+        "this domain has been seized",
+        "this website has been seized",
+        "erişim engellenmiştir",
+        "erisim engellenmistir",
+        "mahkeme kararı ile erişim",
+        "5651 sayılı kanun",
+        "domain is parked",
+        "buy this domain"
+    )
+
+    fun isSeizedOrErrorPage(url: String, body: String): Boolean {
+        val lowerUrl = url.lowercase()
+        if (SEIZED_HOST_MARKERS.any { lowerUrl.contains(it) }) return true
+        val lowerBody = body.take(8_000).lowercase()
+        return SEIZED_OR_ERROR_BODY_MARKERS.any { lowerBody.contains(it) }
     }
 }

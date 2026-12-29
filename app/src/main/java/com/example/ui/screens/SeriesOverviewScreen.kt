@@ -103,6 +103,7 @@ fun SeriesOverviewScreen(
     statusMessage: String?,
     aiState: AiAnalysisUiState,
     pendingCloudflareTasks: List<CloudflareChallengeTask>,
+    lastScanReports: List<com.example.data.network.SourceScanReport> = emptyList(),
     onBack: () -> Unit,
     onToggleLibrary: (MediaItemEntity) -> Unit,
     onToggleCompare: (MediaItemEntity) -> Unit = {},
@@ -597,7 +598,7 @@ fun SeriesOverviewScreen(
                         }
                     }
                 } else {
-                    items(detail.seasons, key = { it.id }) { season ->
+                    items(detail.seasons.distinctBy { it.id }, key = { it.id }) { season ->
                         SeasonCardRow(
                             season = season,
                             fallbackPoster = media.posterUrl,
@@ -645,6 +646,16 @@ fun SeriesOverviewScreen(
                         CloudflarePendingStrip(
                             tasks = pendingCloudflareTasks,
                             onSolveTask = onSolveCloudflareTask,
+                            modifier = Modifier.padding(horizontal = 16.dp)
+                        )
+                    }
+                }
+
+                if (lastScanReports.isNotEmpty()) {
+                    item(key = "series_scan_diagnostics") {
+                        com.example.ui.components.ScanDiagnosticsStrip(
+                            reports = lastScanReports,
+                            isTurkish = isTurkishUi,
                             modifier = Modifier.padding(horizontal = 16.dp)
                         )
                     }
@@ -829,7 +840,7 @@ fun SeriesOverviewScreen(
                         )
                     }
                 } else {
-                    items(filteredComments, key = { it.id }) { comment ->
+                    items(filteredComments.distinctBy { it.id }, key = { it.id }) { comment ->
                         Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                             CommentCard(
                                 comment = comment,

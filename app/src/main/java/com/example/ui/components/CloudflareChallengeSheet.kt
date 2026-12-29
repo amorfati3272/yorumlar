@@ -86,6 +86,7 @@ fun CloudflareChallengeSheet(
     var webViewRef by remember(task.targetId, task.challengeUrl) { mutableStateOf<WebView?>(null) }
     var hasNotifiedCleared by remember(task.targetId, task.challengeUrl) { mutableStateOf(false) }
     var pageLoadedOnce by remember(task.targetId, task.challengeUrl) { mutableStateOf(false) }
+    var mainFrameError by remember(task.targetId, task.challengeUrl) { mutableStateOf<String?>(null) }
 
     fun finishWithDomCapture(wv: WebView?) {
         if (hasNotifiedCleared) return
@@ -118,21 +119,40 @@ fun CloudflareChallengeSheet(
         while (!hasNotifiedCleared) {
             val hasCfCookie = CloudflareCookieStore.hasClearanceCookie(task.domain)
             val wv = webViewRef
-            if (wv != null && pageLoadedOnce) {
+            if (wv != null && pageLoadedOnce && mainFrameError == null) {
                 wv.evaluateJavascript(
-                    "(function(){var t=document.title||'';var b=document.body?document.body.innerText.slice(0,500):'';return t+'||'+b;})();"
+                    "(function(){var t=(document.title||'').toLowerCase();var u=(location.href||'').toLowerCase();var b=(document.body?document.body.innerText:'').trim();var hasDom=!!document.querySelector('#challenge-running,#challenge-form,#cf-challenge-running,.cf-browser-verification');return JSON.stringify({title:t,url:u,len:b.length,head:b.slice(0,500).toLowerCase(),dom:hasDom});})();"
                 ) { raw ->
-                    val text = raw?.lowercase().orEmpty()
-                    val stillChallenge = text.contains("just a moment") ||
-                        text.contains("güvenlik doğrulaması") ||
-                        text.contains("checking your browser") ||
-                        text.contains("turnstile") ||
-                        text.contains("verify you are human") ||
-                        text.contains("attention required") ||
-                        text.contains("challenge") ||
-                        text == "\"||\"" ||
-                        text == "null"
-                    if (!stillChallenge && (hasCfCookie || text.length > 140)) {
+                    val decoded = runCatching {
+                        if (raw.isNullOrBlank() || raw == "null") null
+                        else org.json.JSONObject(JSONTokener(raw).nextValue() as String)
+                    }.getOrNull() ?: return@evaluateJavascript
+                    val title = decoded.optString("title")
+                    val currentUrl = decoded.optString("url")
+                    val bodyLen = decoded.optInt("len", 0)
+                    val head = decoded.optString("head")
+                    val hasDom = decoded.optBoolean("dom", false)
+                    val isDeadOrSeized = CloudflareCookieStore.isSeizedOrErrorPage(currentUrl, "$title $head")
+                    if (isDeadOrSeized) {
+                        mainFrameError = "Offline / Seized"
+                        showWebView = true
+                        return@evaluateJavascript
+                    }
+                    val stillChallenge = hasDom ||
+                        title.contains("just a moment") ||
+                        title.contains("attention required") ||
+                        title.contains("güvenlik doğrulaması") ||
+                        title.contains("security check") ||
+                        title.contains("ddos-guard") ||
+                        (bodyLen < 1_000 && (
+                            head.contains("checking your browser") ||
+                                head.contains("güvenlik doğrulaması") ||
+                                head.contains("verify you are human") ||
+                                head.contains("verifying you are human") ||
+                                head.contains("enable javascript and cookies") ||
+                                head.contains("please wait while we verify")
+                            ))
+                    if (!stillChallenge && (hasCfCookie || bodyLen > 450)) {
                         finishWithDomCapture(wv)
                     }
                 }
@@ -265,6 +285,19 @@ fun CloudflareChallengeSheet(
                                         favicon: Bitmap?
                                     ) {
                                         super.onPageStarted(view, url, favicon)
+                                        mainFrameError = null
+                                    }
+
+                                    override fun onReceivedError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        error: android.webkit.WebResourceError?
+                                    ) {
+                                        super.onReceivedError(view, request, error)
+                                        if (request?.isForMainFrame == true) {
+                                            mainFrameError = error?.description?.toString().orEmpty().ifBlank { "Load error" }
+                                            showWebView = true
+                                        }
                                     }
 
                                     override fun onPageFinished(view: WebView?, url: String?) {

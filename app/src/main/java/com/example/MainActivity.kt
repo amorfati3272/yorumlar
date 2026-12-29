@@ -27,13 +27,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -42,6 +46,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.ai.configureAppCheck
+import com.example.data.cloud.attemptAutoSignIn
+import com.example.data.cloud.onGoogleSignInClicked
+import com.example.data.cloud.signOutFromGoogle
 import com.example.data.local.ThemeMode
 import com.example.i18n.AppLanguage
 import com.example.i18n.LocalAppStrings
@@ -124,6 +131,20 @@ fun YorumlarApp(
     val isLoadingSeriesDetail by viewModel.isLoadingSeriesDetail.collectAsStateWithLifecycle()
     val selectedSeasonNumber by viewModel.selectedSeasonNumber.collectAsStateWithLifecycle()
     val selectedEpisode by viewModel.selectedEpisode.collectAsStateWithLifecycle()
+    val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
+
+    val appUiContext = LocalContext.current
+    val authScope = rememberCoroutineScope()
+    val credentialManager = remember(appUiContext) { CredentialManager.create(appUiContext) }
+
+    LaunchedEffect(Unit) {
+        attemptAutoSignIn(
+            context = appUiContext,
+            credentialManager = credentialManager,
+            scope = authScope,
+            onAuthSuccess = viewModel::onCloudAuthSuccess
+        )
+    }
 
     val trackedIds = remember(mediaLibrary) { mediaLibrary.map { it.id }.toSet() }
     val compareQueueIds = remember(compareQueue) { compareQueue.map { it.id }.toSet() }
@@ -395,6 +416,7 @@ fun YorumlarApp(
                                     statusMessage = statusMessage,
                                     aiState = aiState,
                                     pendingCloudflareTasks = pendingCfTasks,
+                                    lastScanReports = lastScanReports,
                                     onBack = { navController.popBackStack() },
                                     onToggleLibrary = { media ->
                                         if (media.id in trackedIds) {
@@ -517,7 +539,27 @@ fun YorumlarApp(
                                     onSetThemeMode = viewModel::setThemeMode,
                                     onSaveApiKeys = viewModel::saveApiKeys,
                                     onSendTestNotification = viewModel::sendTestNotification,
-                                    onClearFeed = viewModel::clearFeed
+                                    onClearFeed = viewModel::clearFeed,
+                                    cloudSyncState = cloudSyncState,
+                                    onSignInWithGoogle = {
+                                        onGoogleSignInClicked(
+                                            context = appUiContext,
+                                            credentialManager = credentialManager,
+                                            scope = authScope,
+                                            onAuthSuccess = viewModel::onCloudAuthSuccess,
+                                            onAuthError = viewModel::onCloudAuthError
+                                        )
+                                    },
+                                    onSignOutFromGoogle = {
+                                        signOutFromGoogle(
+                                            credentialManager = credentialManager,
+                                            scope = authScope,
+                                            beforeSignOut = viewModel::onCloudSignedOut,
+                                            onSignOutComplete = viewModel::onCloudSignedOut
+                                        )
+                                    },
+                                    onSetCloudAutoSyncEnabled = viewModel::setCloudAutoSyncEnabled,
+                                    onSyncSharedCommentsNow = viewModel::syncSharedCommentsNow
                                 )
                             }
                         }

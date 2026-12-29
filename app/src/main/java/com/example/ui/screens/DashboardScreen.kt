@@ -495,7 +495,7 @@ fun DashboardScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            items(airingToday.take(4), key = { "pulse_air_${it.id}" }) { ep ->
+                            items(airingToday.distinctBy { it.id }.take(4), key = { "pulse_air_${it.id}" }) { ep ->
                                 Surface(
                                     onClick = { onOpenAiringEpisode(ep) },
                                     shape = RoundedCornerShape(14.dp),
@@ -525,7 +525,7 @@ fun DashboardScreen(
                                     }
                                 }
                             }
-                            items(pulseTitles, key = { "pulse_title_${it.title}" }) { item ->
+                            items(pulseTitles.distinctBy { it.title }, key = { "pulse_title_${it.title}" }) { item ->
                                 val isFocused = searchQuery.equals(item.title, ignoreCase = true)
                                 Surface(
                                     onClick = {
@@ -791,7 +791,7 @@ fun DashboardScreen(
                     )
                 }
             } else {
-                items(filteredComments, key = { it.id }) { comment ->
+                items(filteredComments.distinctBy { it.id }, key = { it.id }) { comment ->
                     val isTracked = comment.mediaTitle.trim().lowercase() in trackedTitlesLower
                     CommentCard(
                         comment = comment,

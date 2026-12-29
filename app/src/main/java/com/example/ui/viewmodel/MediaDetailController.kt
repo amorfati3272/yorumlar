@@ -111,19 +111,25 @@ internal class MediaDetailController(
         }
         if (pending.isEmpty()) return
         scope.launch {
-            val translated = sentimentAnalyzer.translateTextsToTurkish(pending)
-            if (translated.isEmpty()) return@launch
-            val current = _discoverCatalog.value
-            _discoverCatalog.value = current.copy(
-                rows = current.rows.map { row ->
-                    row.copy(
-                        items = row.items.map { item ->
-                            val tr = translated[item.id]
-                            if (tr != null) item.copy(summary = tr) else item
-                        }
-                    )
-                }
-            )
+            try {
+                val translated = sentimentAnalyzer.translateTextsToTurkish(pending)
+                if (translated.isEmpty()) return@launch
+                val current = _discoverCatalog.value
+                _discoverCatalog.value = current.copy(
+                    rows = current.rows.map { row ->
+                        row.copy(
+                            items = row.items.map { item ->
+                                val tr = translated[item.id]
+                                if (tr != null) item.copy(summary = tr) else item
+                            }
+                        )
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(DETAIL_TAG, "Hero localization skipped", e)
+            }
         }
     }
 
@@ -140,7 +146,11 @@ internal class MediaDetailController(
                     query = query,
                     omdbApiKey = prefs.omdbApiKey,
                     preferTurkish = prefs.language == AppLanguage.TR
-                )
+                ).distinctBy { it.id }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(DETAIL_TAG, "Metadata search failed", e)
             } finally {
                 _isSearchingMetadata.value = false
             }

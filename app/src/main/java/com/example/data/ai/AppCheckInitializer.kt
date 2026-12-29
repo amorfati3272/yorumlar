@@ -64,5 +64,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         }
     } catch (e: Exception) {
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
+    } catch (e: LinkageError) {
+        Log.e(TAG, "Firebase App Check linkage error", e)
     }
 }

@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
+    <string name="firestore_database_id" translatable="false">ai-studio-android-yorumlar-00be6355-2f39-4724-8312-96d66d7258a5</string>
     <string name="recaptcha_site_key" translatable="false">6LfcdlMuAAAAAEDjGDVxb0fZqSecLcNmCAwtKJXb</string>
 </resources>

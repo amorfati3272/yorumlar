@@ -355,6 +355,20 @@ interface AppStrings {
     val verificationTaskMarkDone: String
     val verificationTaskStop: String
     val activeSelectionsLabel: String
+    // Shared Cloud Comments Database (Firestore + Google Sign-In)
+    val cloudSyncTitle: String
+    val cloudSyncSubtitle: String
+    val signInWithGoogle: String
+    val signOutLabel: String
+    val syncNowLabel: String
+    val autoShareLabel: String
+    val autoShareDesc: String
+    val sharedCountFormat: String
+    val signInRequiredDesc: String
+    val cloudSyncingLabel: String
+    val cloudSignedInAs: String
+    val cloudRewatchBadge: String
+    val cloudVerifiedBadge: String
 }
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {

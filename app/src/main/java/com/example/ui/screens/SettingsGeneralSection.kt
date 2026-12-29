@@ -15,16 +15,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +52,7 @@ import com.example.data.local.ThemeMode
 import com.example.data.local.UserPreferences
 import com.example.i18n.AppLanguage
 import com.example.i18n.AppStrings
+import com.example.ui.viewmodel.CloudSyncUiState
 import com.example.worker.NotificationHelper
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -75,7 +80,12 @@ internal fun LazyListScope.settingsGeneralSection(
     onSendTestNotification: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onSaveApiKeys: (tmdb: String, tvdb: String, omdb: String, trakt: String) -> Unit,
-    onOpenClearFeedDialog: () -> Unit
+    onOpenClearFeedDialog: () -> Unit,
+    cloudSyncState: CloudSyncUiState = CloudSyncUiState(),
+    onSignInWithGoogle: () -> Unit = {},
+    onSignOutFromGoogle: () -> Unit = {},
+    onSetCloudAutoSyncEnabled: (Boolean) -> Unit = {},
+    onSyncSharedCommentsNow: () -> Unit = {}
 ) {
     // === GENERAL SETTINGS & DISCOVER CATALOGS (Unified Visual Language) ===
     item {
@@ -89,7 +99,7 @@ internal fun LazyListScope.settingsGeneralSection(
         )
     }
 
-    // 0. Verification Tasks Queue Card (moved into General settings)
+    // 0a. Verification Tasks Queue Card (kept at top of General settings)
     item(key = "verification_tasks_card") {
         val hasPending = pendingVerificationTargets.isNotEmpty()
         val previewNames = remember(pendingVerificationTargets) {
@@ -159,6 +169,170 @@ internal fun LazyListScope.settingsGeneralSection(
                     },
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+
+    // 0b. Live Shared Comment Database (Firestore + Google Sign-In)
+    item(key = "cloud_sync_card") {
+        SettingsSectionCard(
+            icon = Icons.Outlined.CloudSync,
+            iconTint = if (cloudSyncState.isSignedIn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+            borderColor = if (cloudSyncState.isSignedIn) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            },
+            title = strings.cloudSyncTitle,
+            subtitle = strings.cloudSyncSubtitle,
+            trailing = if (cloudSyncState.isSignedIn) {
+                {
+                    Text(
+                        text = "${cloudSyncState.sharedCount} ${strings.sharedCountFormat}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            } else null,
+            modifier = Modifier.testTag("settings_cloud_sync_card")
+        ) {
+            if (!cloudSyncState.isSignedIn) {
+                Text(
+                    text = strings.signInRequiredDesc,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onSignInWithGoogle,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("google_sign_in_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AccountCircle,
+                        contentDescription = strings.signInWithGoogle,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = strings.signInWithGoogle,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "${strings.cloudSignedInAs} ${cloudSyncState.userDisplayName}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = onSignOutFromGoogle,
+                        modifier = Modifier
+                            .padding(start = 8.dp)
+                            .testTag("google_sign_out_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.Logout,
+                            contentDescription = strings.signOutLabel,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = strings.signOutLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    androidx.compose.foundation.layout.Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = strings.autoShareLabel,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Text(
+                            text = strings.autoShareDesc,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = preferences.cloudAutoSyncEnabled,
+                        onCheckedChange = onSetCloudAutoSyncEnabled,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                            checkedTrackColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier.testTag("cloud_auto_share_switch")
+                    )
+                }
+
+                Button(
+                    onClick = onSyncSharedCommentsNow,
+                    enabled = !cloudSyncState.isSyncing,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("cloud_sync_now_btn")
+                ) {
+                    if (cloudSyncState.isSyncing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onSecondary
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(strings.cloudSyncingLabel, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.CloudSync,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = strings.syncNowLabel,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            cloudSyncState.lastError?.takeIf { it.isNotBlank() }?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
