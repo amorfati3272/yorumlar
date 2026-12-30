@@ -1,6 +1,7 @@
 package com.example.data.network
 
 import com.example.data.local.DiscoverCatalogRegistry
+import com.example.data.local.DiscoverProvider
 import com.example.data.local.MediaItemEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -13,6 +14,13 @@ import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.net.URLEncoder
 
+/**
+ * Unified Discover catalog engine:
+ * - Primary: TMDB (when API key is configured) for native Turkish localization, real weekly trending,
+ *   and Turkey streaming platform shelves.
+ * - Automatic keyless fallback: Cinemeta (movies/series) + TVMaze (Airing Today & backup TV).
+ * - Deduplicates repeated items across consecutive shelves so Discover rows stay varied.
+ */
 internal class DiscoverCatalogFetcher(
     private val client: OkHttpClient,
     private val activeTmdbKey: () -> String?,
@@ -24,27 +32,26 @@ internal class DiscoverCatalogFetcher(
         enabledCatalogIds: Set<String> = DiscoverCatalogRegistry.defaultEnabledIds,
         preferTurkish: Boolean = true
     ): DiscoverCatalog = withContext(Dispatchers.IO) {
-        val validIds = DiscoverCatalogRegistry.allOptions.map { it.id }.toSet()
-        val activeIds = enabledCatalogIds.filter { it in validIds }.toSet()
+        val activeIds = enabledCatalogIds.filter { it in DiscoverCatalogRegistry.validIds }.toSet()
             .ifEmpty { DiscoverCatalogRegistry.defaultEnabledIds }
         val selectedOptions = DiscoverCatalogRegistry.allOptions.filter { it.id in activeIds }
 
         coroutineScope {
-            val airingDeferred = if (DiscoverCatalogRegistry.NUVIO_AIRING_TODAY in activeIds) {
+            val airingDeferred = if (DiscoverCatalogRegistry.AIRING_TODAY in activeIds) {
                 async { fetchAiringToday() }
             } else {
                 null
             }
 
             val rowDeferreds = selectedOptions
-                .filter { it.id != DiscoverCatalogRegistry.NUVIO_AIRING_TODAY }
+                .filter { it.id != DiscoverCatalogRegistry.AIRING_TODAY }
                 .map { option ->
                     async {
-                        val items = fetchCatalogItemsForOption(option.id, preferTurkish)
+                        val (provider, items) = fetchShelf(option.id, preferTurkish)
                         if (items.isNotEmpty()) {
                             DiscoverRow(
                                 id = option.id,
-                                provider = option.provider,
+                                provider = provider,
                                 titleTr = option.titleTr,
                                 titleEn = option.titleEn,
                                 items = items
@@ -53,10 +60,11 @@ internal class DiscoverCatalogFetcher(
                     }
                 }
 
-            val rows = rowDeferreds.mapNotNull { it.await() }
+            val rawRows = rowDeferreds.mapNotNull { it.await() }
+            val dedupedRows = deduplicateAcrossRows(rawRows)
             val airing = airingDeferred?.await() ?: emptyList()
 
-            DiscoverCatalog(rows = rows, airingToday = airing)
+            DiscoverCatalog(rows = dedupedRows, airingToday = airing)
         }
     }
 
@@ -71,43 +79,168 @@ internal class DiscoverCatalogFetcher(
         }
         val includeMovies = mediaScope != "TV"
         val includeSeries = mediaScope != "MOVIE"
+        val hasTmdb = activeTmdbKey() != null
+        val tmdbMovieGenreId = mapGenreKeyToTmdbMovieId(cleanGenre)
+        val tmdbTvGenreId = mapGenreKeyToTmdbTvId(cleanGenre)
+
         coroutineScope {
-            val movieDef = if (includeMovies) {
+            val tmdbMovieDef = if (hasTmdb && includeMovies && tmdbMovieGenreId != null) {
+                async { fetchTmdbGenreMovies(tmdbMovieGenreId, preferTurkish) }
+            } else null
+            val tmdbTvDef = if (hasTmdb && includeSeries && tmdbTvGenreId != null) {
+                async { fetchTmdbGenreSeries(tmdbTvGenreId, preferTurkish) }
+            } else null
+            val cinemetaMovieDef = if (includeMovies) {
                 async { fetchCinemetaCatalog("movie", "top", genre = cleanGenre) }
             } else null
-            val seriesDef = if (includeSeries) {
+            val cinemetaSeriesDef = if (includeSeries) {
                 async { fetchCinemetaCatalog("series", "top", genre = cleanGenre) }
             } else null
-            val tmdbGenreId = mapGenreKeyToTmdbId(cleanGenre)
-            val tmdbDef = if (tmdbGenreId != null && activeTmdbKey() != null && includeMovies) {
-                async { fetchTmdbGenreMovies(tmdbGenreId, preferTurkish) }
-            } else null
 
-            val movies = movieDef?.await().orEmpty()
-            val series = seriesDef?.await().orEmpty()
-            val tmdbMovies = tmdbDef?.await().orEmpty()
+            val primarySeries = tmdbTvDef?.await().orEmpty().ifEmpty { cinemetaSeriesDef?.await().orEmpty() }
+            val primaryMovies = tmdbMovieDef?.await().orEmpty().ifEmpty { cinemetaMovieDef?.await().orEmpty() }
 
-            val interleaved = buildList {
-                val maxLen = maxOf(series.size, movies.size)
-                for (i in 0 until maxLen) {
-                    series.getOrNull(i)?.let(::add)
-                    movies.getOrNull(i)?.let(::add)
-                }
-                addAll(tmdbMovies)
-            }
-            val dedup = LinkedHashMap<String, MediaItemEntity>()
-            interleaved.forEach { item ->
-                val key = item.imdbId?.lowercase()?.takeIf { it.isNotBlank() }
-                    ?: "${item.title.trim().lowercase()}_${item.mediaType.lowercase()}"
-                if (key !in dedup) {
-                    dedup[key] = item
-                }
-            }
-            dedup.values.take(36)
+            val interleaved = interleave(primarySeries, primaryMovies)
+            dedupeMediaList(interleaved).take(36)
         }
     }
 
-    private fun mapGenreKeyToTmdbId(genreKey: String): String? = when (genreKey) {
+    private fun fetchShelf(
+        catalogId: String,
+        preferTurkish: Boolean
+    ): Pair<DiscoverProvider, List<MediaItemEntity>> {
+        val hasTmdb = activeTmdbKey() != null
+        return when (catalogId) {
+            DiscoverCatalogRegistry.TRENDING -> {
+                val tmdb = if (hasTmdb) fetchTmdbTrendingAll(preferTurkish) else emptyList()
+                if (tmdb.isNotEmpty()) {
+                    DiscoverProvider.TMDB to tmdb
+                } else {
+                    val shows = fetchCinemetaCatalog("series", "top").take(14)
+                    val movies = fetchCinemetaCatalog("movie", "top").take(14)
+                    val mixed = interleave(shows, movies).ifEmpty { fetchTrendingTvShows() }
+                    DiscoverProvider.CINEMETA to mixed
+                }
+            }
+
+            DiscoverCatalogRegistry.POPULAR_SERIES -> {
+                val tmdb = if (hasTmdb) fetchTmdbList("/tv/popular", isTv = true, preferTurkish = preferTurkish) else emptyList()
+                if (tmdb.isNotEmpty()) {
+                    DiscoverProvider.TMDB to tmdb
+                } else {
+                    val fallback = fetchCinemetaCatalog("series", "top").ifEmpty { fetchTrendingTvShows() }
+                    DiscoverProvider.CINEMETA to fallback
+                }
+            }
+
+            DiscoverCatalogRegistry.POPULAR_MOVIES -> {
+                val tmdb = if (hasTmdb) fetchTmdbList("/movie/popular", isTv = false, preferTurkish = preferTurkish) else emptyList()
+                if (tmdb.isNotEmpty()) {
+                    DiscoverProvider.TMDB to tmdb
+                } else {
+                    val fallback = fetchCinemetaCatalog("movie", "top").ifEmpty { fetchTopMovies() }
+                    DiscoverProvider.CINEMETA to fallback
+                }
+            }
+
+            DiscoverCatalogRegistry.TOP_RATED -> {
+                val tmdb = if (hasTmdb) {
+                    interleave(
+                        fetchTmdbList("/tv/top_rated", isTv = true, preferTurkish = preferTurkish).take(12),
+                        fetchTmdbList("/movie/top_rated", isTv = false, preferTurkish = preferTurkish).take(12)
+                    )
+                } else emptyList()
+                if (tmdb.isNotEmpty()) {
+                    DiscoverProvider.TMDB to tmdb
+                } else {
+                    val series = fetchCinemetaCatalog("series", "imdbRating").take(12)
+                    val movies = fetchCinemetaCatalog("movie", "imdbRating").take(12)
+                    DiscoverProvider.CINEMETA to interleave(series, movies)
+                }
+            }
+
+            DiscoverCatalogRegistry.NEW_RELEASES -> {
+                val tmdb = if (hasTmdb) {
+                    interleave(
+                        fetchTmdbList("/movie/now_playing", isTv = false, preferTurkish = preferTurkish).take(12),
+                        fetchTmdbList("/tv/on_the_air", isTv = true, preferTurkish = preferTurkish).take(12)
+                    )
+                } else emptyList()
+                if (tmdb.isNotEmpty()) {
+                    DiscoverProvider.TMDB to tmdb
+                } else {
+                    val movies = fetchCinemetaCatalog("movie", "year").take(12)
+                    val series = fetchCinemetaCatalog("series", "year").take(12)
+                    DiscoverProvider.CINEMETA to interleave(movies, series)
+                }
+            }
+
+            DiscoverCatalogRegistry.STREAMING_PICKS -> {
+                val tmdb = if (hasTmdb) {
+                    val region = if (preferTurkish) "TR" else "US"
+                    val tvPicks = fetchTmdbStreamingDiscover(isTv = true, region = region, preferTurkish = preferTurkish)
+                    val moviePicks = fetchTmdbStreamingDiscover(isTv = false, region = region, preferTurkish = preferTurkish)
+                    interleave(tvPicks.take(12), moviePicks.take(12))
+                } else emptyList()
+                if (tmdb.isNotEmpty()) {
+                    DiscoverProvider.TMDB to tmdb
+                } else {
+                    val drama = fetchCinemetaCatalog("series", "top", genre = "Drama").take(12)
+                    val thriller = fetchCinemetaCatalog("movie", "top", genre = "Thriller").take(12)
+                    DiscoverProvider.CINEMETA to interleave(drama, thriller)
+                }
+            }
+
+            else -> DiscoverProvider.CINEMETA to emptyList()
+        }
+    }
+
+    /**
+     * Prevents the exact same titles from dominating the front of consecutive shelves
+     * (especially in zero-key Cinemeta mode where Trending and Popular share items).
+     */
+    private fun deduplicateAcrossRows(rows: List<DiscoverRow>): List<DiscoverRow> {
+        val seenLeadingKeys = mutableSetOf<String>()
+        return rows.mapIndexed { rowIndex, row ->
+            val uniqueInRow = dedupeMediaList(row.items)
+            if (rowIndex == 0 || uniqueInRow.size <= 6) {
+                uniqueInRow.take(8).forEach { seenLeadingKeys.add(dedupeKeyOf(it)) }
+                row.copy(items = uniqueInRow)
+            } else {
+                val fresh = uniqueInRow.filter { dedupeKeyOf(it) !in seenLeadingKeys }
+                val repeated = uniqueInRow.filter { dedupeKeyOf(it) in seenLeadingKeys }
+                val reordered = if (fresh.size >= 5) fresh + repeated.take(4) else uniqueInRow
+                reordered.take(6).forEach { seenLeadingKeys.add(dedupeKeyOf(it)) }
+                row.copy(items = reordered)
+            }
+        }
+    }
+
+    private fun dedupeMediaList(items: List<MediaItemEntity>): List<MediaItemEntity> {
+        val map = LinkedHashMap<String, MediaItemEntity>()
+        items.forEach { item ->
+            val key = dedupeKeyOf(item)
+            if (key !in map) map[key] = item
+        }
+        return map.values.toList()
+    }
+
+    private fun dedupeKeyOf(item: MediaItemEntity): String {
+        return item.imdbId?.lowercase()?.takeIf { it.isNotBlank() }
+            ?: "${item.originalTitle.ifBlank { item.title }.trim().lowercase()}_${item.mediaType.lowercase()}"
+    }
+
+    private fun interleave(first: List<MediaItemEntity>, second: List<MediaItemEntity>): List<MediaItemEntity> {
+        val out = ArrayList<MediaItemEntity>(first.size + second.size)
+        val maxLen = maxOf(first.size, second.size)
+        for (i in 0 until maxLen) {
+            first.getOrNull(i)?.let(out::add)
+            second.getOrNull(i)?.let(out::add)
+        }
+        return dedupeMediaList(out)
+    }
+
+    private fun mapGenreKeyToTmdbMovieId(genreKey: String): String? = when (genreKey) {
         "Drama" -> "18"
         "Action" -> "28"
         "Sci-Fi" -> "878"
@@ -125,210 +258,19 @@ internal class DiscoverCatalogFetcher(
         else -> null
     }
 
-    private fun fetchCatalogItemsForOption(catalogId: String, preferTurkish: Boolean): List<MediaItemEntity> {
-        return when (catalogId) {
-            DiscoverCatalogRegistry.TRAKT_TRENDING_SHOWS ->
-                fetchTraktTrending("shows").ifEmpty {
-                    fetchCinemetaCatalog("series", "top").ifEmpty { fetchTrendingTvShows() }
-                }
-            DiscoverCatalogRegistry.TRAKT_TRENDING_MOVIES ->
-                fetchTraktTrending("movies").ifEmpty {
-                    fetchCinemetaCatalog("movie", "top").ifEmpty { fetchTopMovies() }
-                }
-            DiscoverCatalogRegistry.LETTERBOXD_POPULAR_FILMS ->
-                fetchLetterboxdCatalog("popular").ifEmpty {
-                    fetchCinemetaCatalog("movie", "top").ifEmpty { fetchTopMovies() }
-                }
-            DiscoverCatalogRegistry.LETTERBOXD_TOP_RATED ->
-                fetchLetterboxdCatalog("top_rated").ifEmpty {
-                    fetchCinemetaCatalog("movie", "imdbRating").ifEmpty { fetchTopMovies() }
-                }
-            DiscoverCatalogRegistry.CINEMETA_TOP_SERIES ->
-                fetchCinemetaCatalog("series", "top").ifEmpty { fetchTrendingTvShows() }
-            DiscoverCatalogRegistry.CINEMETA_TOP_MOVIES ->
-                fetchCinemetaCatalog("movie", "top").ifEmpty { fetchTopMovies() }
-            DiscoverCatalogRegistry.CINEMETA_IMDB_SERIES ->
-                fetchCinemetaCatalog("series", "imdbRating")
-            DiscoverCatalogRegistry.CINEMETA_IMDB_MOVIES ->
-                fetchCinemetaCatalog("movie", "imdbRating")
-            DiscoverCatalogRegistry.CINEMETA_NEW_SERIES ->
-                fetchCinemetaCatalog("series", "year")
-            DiscoverCatalogRegistry.CINEMETA_NEW_MOVIES ->
-                fetchCinemetaCatalog("movie", "year")
-            DiscoverCatalogRegistry.NUVIO_TRENDING -> {
-                val tmdb = if (activeTmdbKey() != null) fetchTmdbTrendingAll(preferTurkish) else emptyList()
-                tmdb.ifEmpty {
-                    val shows = fetchTrendingTvShows().take(10)
-                    val movies = fetchTopMovies().take(10)
-                    shows.zip(movies).flatMap { listOf(it.first, it.second) }
-                        .ifEmpty { fetchCinemetaCatalog("series", "top").take(12) }
-                }
-            }
-            DiscoverCatalogRegistry.NUVIO_NETFLIX -> {
-                val tmdb = if (activeTmdbKey() != null) fetchTmdbNetworkShows("213", preferTurkish) else emptyList()
-                tmdb.ifEmpty { fetchCinemetaCatalog("series", "top", genre = "Drama") }
-            }
-            DiscoverCatalogRegistry.NUVIO_HBO_APPLE -> {
-                val tmdb = if (activeTmdbKey() != null) fetchTmdbNetworkShows("49|2552", preferTurkish) else emptyList()
-                tmdb.ifEmpty { fetchCinemetaCatalog("series", "top", genre = "Crime") }
-            }
-            DiscoverCatalogRegistry.NUVIO_SCIFI_THRILLER -> {
-                val tmdb = if (activeTmdbKey() != null) fetchTmdbGenreMovies("878,53", preferTurkish) else emptyList()
-                tmdb.ifEmpty { fetchCinemetaCatalog("movie", "top", genre = "Sci-Fi") }
-            }
-            else -> emptyList()
-        }
+    private fun mapGenreKeyToTmdbTvId(genreKey: String): String? = when (genreKey) {
+        "Drama" -> "18"
+        "Action" -> "10759"
+        "Sci-Fi" -> "10765"
+        "Thriller" -> "9648"
+        "Crime" -> "80"
+        "Comedy" -> "35"
+        "Mystery" -> "9648"
+        "Animation" -> "16"
+        "Documentary" -> "99"
+        "Fantasy" -> "10765"
+        else -> null
     }
-
-    private fun fetchTraktTrending(kind: String): List<MediaItemEntity> {
-        val isTv = kind == "shows"
-        val clientId = activeTraktClientId()?.trim().orEmpty()
-        if (clientId.isNotBlank()) {
-            val apiItems = runCatching {
-                val req = Request.Builder()
-                    .url("https://api.trakt.tv/$kind/trending?extended=full&limit=20")
-                    .header("Content-Type", "application/json")
-                    .header("trakt-api-version", "2")
-                    .header("trakt-api-key", clientId)
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use emptyList()
-                    val arr = JSONArray(resp.body?.string().orEmpty())
-                    val objKey = if (isTv) "show" else "movie"
-                    (0 until arr.length()).mapNotNull { i ->
-                        val item = arr.optJSONObject(i)?.optJSONObject(objKey) ?: return@mapNotNull null
-                        val title = item.optString("title", "").trim()
-                        val ids = item.optJSONObject("ids")
-                        val imdbId = ids?.optString("imdb", "")?.trim()?.takeIf { it.startsWith("tt") }
-                        val slug = ids?.optString("slug", "")?.trim().orEmpty()
-                            .ifBlank { title.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-') }
-                        if (title.isBlank() || imdbId == null) return@mapNotNull null
-                        val year = item.optInt("year", 0).takeIf { it > 1900 }?.toString().orEmpty()
-                        val rating = item.optDouble("rating", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
-                        val genresArr = item.optJSONArray("genres")
-                        val genres = if (genresArr != null) {
-                            (0 until genresArr.length()).mapNotNull { g ->
-                                genresArr.optString(g).takeIf { it.isNotBlank() }
-                                    ?.replaceFirstChar { it.uppercase() }
-                            }.take(3).joinToString(", ")
-                        } else ""
-                        val overview = item.optString("overview", "").trim()
-                        MediaItemEntity(
-                            id = "trakt_${kind}_$imdbId",
-                            title = title,
-                            originalTitle = title,
-                            mediaType = if (isTv) "TV" else "MOVIE",
-                            year = year,
-                            posterUrl = "https://images.metahub.space/poster/medium/$imdbId/img",
-                            imdbId = imdbId,
-                            traktSlug = slug,
-                            rating = rating,
-                            genresCsv = genres,
-                            summary = overview,
-                            lastEpisodeLabel = if (isTv) "S01E01" else null,
-                            isTracked = false
-                        )
-                    }.distinctBy { it.id }
-                }
-            }.getOrDefault(emptyList())
-            if (apiItems.isNotEmpty()) return apiItems
-        }
-
-        return runCatching {
-            val req = Request.Builder()
-                .url("https://trakt.tv/$kind/trending")
-                .header("Accept", "text/html,application/xhtml+xml")
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList()
-                val html = resp.body?.string().orEmpty()
-                if (html.isBlank()) return@use emptyList()
-                val doc = Jsoup.parse(html, "https://trakt.tv")
-                val cards = doc.select("div.grid-item[data-type]")
-                cards.take(22).mapNotNull { card ->
-                    val link = card.selectFirst("a[href*=/$kind/]") ?: return@mapNotNull null
-                    val title = card.selectFirst("h3, .titles h3, meta[itemprop=name]")
-                        ?.let { it.attr("content").ifBlank { it.text() } }
-                        ?.trim()
-                        ?: link.attr("title").trim()
-                    if (title.isBlank()) return@mapNotNull null
-                    val href = link.attr("href").trim()
-                    val slug = href.substringAfter("/$kind/").substringBefore("/").substringBefore("?").trim()
-                        .ifBlank { title.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-') }
-                    val posterRaw = card.selectFirst("img.real, img.poster, img")
-                        ?.let { img ->
-                            img.attr("data-original").ifBlank { img.attr("src") }
-                        }.orEmpty().trim()
-                    val poster = when {
-                        posterRaw.startsWith("http") -> posterRaw
-                        posterRaw.startsWith("//") -> "https:$posterRaw"
-                        else -> ""
-                    }
-                    if (poster.isBlank()) return@mapNotNull null
-                    val year = Regex("\\b(19|20)\\d{2}\\b").find(card.text())?.value.orEmpty()
-                    MediaItemEntity(
-                        id = "trakt_${kind}_$slug",
-                        title = title,
-                        originalTitle = title,
-                        mediaType = if (isTv) "TV" else "MOVIE",
-                        year = year,
-                        posterUrl = poster,
-                        traktSlug = slug,
-                        lastEpisodeLabel = if (isTv) "S01E01" else null,
-                        isTracked = false
-                    )
-                }.distinctBy { it.id }
-            }
-        }.getOrDefault(emptyList())
-    }
-
-    private fun fetchLetterboxdCatalog(mode: String): List<MediaItemEntity> = runCatching {
-        val url = if (mode == "top_rated") {
-            "https://letterboxd.com/films/ajax/popular/by/rating/"
-        } else {
-            "https://letterboxd.com/films/ajax/popular/this/week/"
-        }
-        val req = Request.Builder()
-            .url(url)
-            .header("Accept", "text/html,application/xhtml+xml")
-            .header("X-Requested-With", "XMLHttpRequest")
-            .build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return@use emptyList()
-            val html = resp.body?.string().orEmpty()
-            if (html.isBlank() || html.contains("Just a moment", ignoreCase = true)) {
-                return@use emptyList()
-            }
-            val doc = Jsoup.parse(html, "https://letterboxd.com")
-            val posters = doc.select("div.film-poster, li.poster-container div[data-film-slug]")
-            posters.take(22).mapNotNull { el ->
-                val rawName = el.attr("data-film-name").ifBlank {
-                    el.selectFirst("img")?.attr("alt").orEmpty()
-                }.trim()
-                if (rawName.isBlank()) return@mapNotNull null
-                val year = Regex("\\((\\d{4})\\)$").find(rawName)?.groupValues?.getOrNull(1)
-                    ?: el.attr("data-film-release-year").trim()
-                val cleanTitle = rawName.replace(Regex("\\s*\\(\\d{4}\\)$"), "").trim()
-                val slug = el.attr("data-film-slug").trim()
-                    .ifBlank { cleanTitle.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-') }
-                val img = el.selectFirst("img")
-                val posterRaw = img?.attr("src")?.takeIf { it.startsWith("http") && !it.contains("empty-poster") }
-                    ?: img?.attr("data-src")?.takeIf { it.startsWith("http") }
-                    ?: ""
-                if (posterRaw.isBlank()) return@mapNotNull null
-                MediaItemEntity(
-                    id = "letterboxd_${mode}_$slug",
-                    title = cleanTitle,
-                    originalTitle = cleanTitle,
-                    mediaType = "MOVIE",
-                    year = year,
-                    posterUrl = posterRaw,
-                    traktSlug = slug,
-                    isTracked = false
-                )
-            }.distinctBy { it.id }
-        }
-    }.getOrDefault(emptyList())
 
     private fun fetchCinemetaCatalog(
         type: String,
@@ -398,15 +340,33 @@ internal class DiscoverCatalogFetcher(
         }.distinctBy { it.id }
     }.getOrDefault(emptyList())
 
-    private fun fetchTmdbNetworkShows(networkIds: String, preferTurkish: Boolean): List<MediaItemEntity> = runCatching {
+    private fun fetchTmdbList(path: String, isTv: Boolean, preferTurkish: Boolean): List<MediaItemEntity> = runCatching {
         val lang = if (preferTurkish) "tr-TR" else "en-US"
-        val encodedNetworks = URLEncoder.encode(networkIds, "UTF-8")
-        val root = fetchTmdbJson("/discover/tv?with_networks=$encodedNetworks&sort_by=popularity.desc&language=$lang")
-            ?: return@runCatching emptyList()
+        val regionParam = if (!isTv && preferTurkish) "&region=TR" else ""
+        val root = fetchTmdbJson("$path?language=$lang$regionParam&page=1") ?: return@runCatching emptyList()
         val results = root.optJSONArray("results") ?: return@runCatching emptyList()
-        (0 until minOf(results.length(), 18)).mapNotNull { i ->
+        (0 until minOf(results.length(), 20)).mapNotNull { i ->
             val obj = results.optJSONObject(i) ?: return@mapNotNull null
-            parseTmdbCatalogItem(obj, isTv = true, preferTurkish = preferTurkish)
+            parseTmdbCatalogItem(obj, isTv = isTv, preferTurkish = preferTurkish)
+        }.distinctBy { it.id }
+    }.getOrDefault(emptyList())
+
+    private fun fetchTmdbStreamingDiscover(
+        isTv: Boolean,
+        region: String,
+        preferTurkish: Boolean
+    ): List<MediaItemEntity> = runCatching {
+        val lang = if (preferTurkish) "tr-TR" else "en-US"
+        val type = if (isTv) "tv" else "movie"
+        // Netflix (8), Prime Video (119), Disney+ (337), Apple TV+ (350), Max (1899)
+        val providers = URLEncoder.encode("8|119|337|350|1899", "UTF-8")
+        val root = fetchTmdbJson(
+            "/discover/$type?with_watch_providers=$providers&watch_region=$region&sort_by=popularity.desc&language=$lang"
+        ) ?: return@runCatching emptyList()
+        val results = root.optJSONArray("results") ?: return@runCatching emptyList()
+        (0 until minOf(results.length(), 16)).mapNotNull { i ->
+            val obj = results.optJSONObject(i) ?: return@mapNotNull null
+            parseTmdbCatalogItem(obj, isTv = isTv, preferTurkish = preferTurkish)
         }.distinctBy { it.id }
     }.getOrDefault(emptyList())
 
@@ -419,6 +379,18 @@ internal class DiscoverCatalogFetcher(
         (0 until minOf(results.length(), 18)).mapNotNull { i ->
             val obj = results.optJSONObject(i) ?: return@mapNotNull null
             parseTmdbCatalogItem(obj, isTv = false, preferTurkish = preferTurkish)
+        }.distinctBy { it.id }
+    }.getOrDefault(emptyList())
+
+    private fun fetchTmdbGenreSeries(genreIds: String, preferTurkish: Boolean): List<MediaItemEntity> = runCatching {
+        val lang = if (preferTurkish) "tr-TR" else "en-US"
+        val encodedGenres = URLEncoder.encode(genreIds, "UTF-8")
+        val root = fetchTmdbJson("/discover/tv?with_genres=$encodedGenres&sort_by=popularity.desc&language=$lang")
+            ?: return@runCatching emptyList()
+        val results = root.optJSONArray("results") ?: return@runCatching emptyList()
+        (0 until minOf(results.length(), 18)).mapNotNull { i ->
+            val obj = results.optJSONObject(i) ?: return@mapNotNull null
+            parseTmdbCatalogItem(obj, isTv = true, preferTurkish = preferTurkish)
         }.distinctBy { it.id }
     }.getOrDefault(emptyList())
 

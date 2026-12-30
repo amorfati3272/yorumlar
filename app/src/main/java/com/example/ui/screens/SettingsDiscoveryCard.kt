@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -24,9 +23,6 @@ import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,10 +47,12 @@ import com.example.data.network.DiscoveredSiteCandidate
 import com.example.data.network.DiscoveryScope
 import com.example.data.network.DiscoveryUiState
 import com.example.i18n.AppLanguage
+import com.example.ui.components.EditorialChip
+import com.example.ui.components.EditorialChipTone
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SettingsDiscoveryCard(
+internal fun SettingsDiscoveryInlineSection(
     discoveryState: DiscoveryUiState,
     language: AppLanguage,
     onDiscoverSites: (DiscoveryScope, String) -> Unit,
@@ -82,61 +80,47 @@ internal fun SettingsDiscoveryCard(
     }
 
     val subtitle = when {
-        discoveryState.isScanning -> if (isTr) "Aktif siteler aranıyor ve yorumlar test ediliyor…" else "Searching active sites and testing comments…"
-        discoveryState.candidates.isNotEmpty() -> if (isTr) "${discoveryState.candidates.size} yeni aday site eklenecek" else "${discoveryState.candidates.size} new candidate site(s) ready"
-        else -> if (isTr) "\"izle yorumlar\" sorgularıyla yeni aktif siteler bul" else "Find active sites with search + live comment scoring"
+        discoveryState.isScanning -> if (isTr) "Aktif siteler aranıyor…" else "Searching active sites…"
+        discoveryState.candidates.isNotEmpty() -> if (isTr) "${discoveryState.candidates.size} yeni aday hazır" else "${discoveryState.candidates.size} candidate(s) ready"
+        else -> if (isTr) "Otomatik yeni aktif yorum siteleri bul" else "Find active comment sites automatically"
     }
 
-    SettingsSectionCard(
-        icon = Icons.Outlined.TravelExplore,
-        iconTint = MaterialTheme.colorScheme.tertiary,
-        title = if (isTr) "Yeni Site Keşfet" else "Discover New Sites",
-        subtitle = subtitle,
-        borderColor = if (discoveryState.candidates.isNotEmpty()) {
-            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)
-        } else {
-            MaterialTheme.colorScheme.outlineVariant
-        },
-        trailing = {
-            IconButton(
-                onClick = { expanded = !expanded },
-                modifier = Modifier.testTag("discovery_toggle_button")
-            ) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        SettingsActionRow(
+            icon = Icons.Outlined.TravelExplore,
+            iconTint = MaterialTheme.colorScheme.tertiary,
+            title = if (isTr) "Yeni Site Keşfet" else "Discover New Sites",
+            subtitle = subtitle,
+            onClick = { expanded = !expanded },
+            modifier = Modifier.testTag("discovery_toggle_button"),
+            trailing = {
                 Icon(
                     imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    contentDescription = if (expanded) {
-                        if (isTr) "Daralt" else "Collapse"
-                    } else {
-                        if (isTr) "Genişlet" else "Expand"
-                    },
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp)
                 )
             }
-        },
-        modifier = modifier
-    ) {
+        )
+
         AnimatedVisibility(visible = expanded) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 14.dp, top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     scopeOptions.forEach { (scope, label) ->
-                        val isSelected = selectedScope == scope
-                        FilterChip(
-                            selected = isSelected,
+                        EditorialChip(
+                            label = label,
+                            selected = selectedScope == scope,
                             onClick = { selectedScope = scope },
-                            label = {
-                                Text(
-                                    text = label,
-                                    maxLines = 1,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer
-                            ),
+                            tone = EditorialChipTone.TERTIARY,
+                            compact = true,
                             modifier = Modifier.testTag("discovery_scope_${scope.name.lowercase()}")
                         )
                     }
@@ -148,6 +132,7 @@ internal fun SettingsDiscoveryCard(
                     placeholder = {
                         Text(
                             text = if (isTr) "Örnek başlık (isteğe bağlı, ör. Dexter)" else "Seed title (optional, e.g. Dexter)",
+                            style = MaterialTheme.typography.bodySmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -156,7 +141,8 @@ internal fun SettingsDiscoveryCard(
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -184,7 +170,7 @@ internal fun SettingsDiscoveryCard(
                             color = MaterialTheme.colorScheme.onTertiaryContainer
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(if (isTr) "Siteler taranıyor ve test ediliyor…" else "Scanning & scoring sites…")
+                        Text(if (isTr) "Siteler taranıyor…" else "Scanning sites…")
                     } else {
                         Icon(Icons.Outlined.TravelExplore, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
@@ -204,13 +190,12 @@ internal fun SettingsDiscoveryCard(
                 }
 
                 if (discoveryState.candidates.isNotEmpty()) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Text(
-                        text = if (isTr) "Önerilen Siteler (${discoveryState.candidates.size})" else "Suggested Sites (${discoveryState.candidates.size})",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.tertiary
-                    )
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = if (isTr) "Önerilen Siteler (${discoveryState.candidates.size})" else "Suggested Sites (${discoveryState.candidates.size})",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
                         discoveryState.candidates.forEach { candidate ->
                             DiscoveredSiteRow(
                                 candidate = candidate,
@@ -246,14 +231,6 @@ private fun DiscoveredSiteRow(
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            1.dp,
-            if (candidate.parsedCommentCount > 0) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            }
-        ),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("discovered_site_${candidate.domain}")
@@ -261,9 +238,9 @@ private fun DiscoveredSiteRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+                .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
@@ -273,7 +250,7 @@ private fun DiscoveredSiteRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${candidate.domain} • ${candidate.searchPathTemplate}",
+                    text = candidate.domain,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -283,36 +260,24 @@ private fun DiscoveredSiteRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (candidate.parsedCommentCount > 0) {
+                    SettingsStatusPill(
+                        text = signalLabel,
+                        containerColor = if (candidate.parsedCommentCount > 0) {
                             MaterialTheme.colorScheme.primaryContainer
                         } else {
                             MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        contentColor = if (candidate.parsedCommentCount > 0) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
                         }
-                    ) {
-                        Text(
-                            text = signalLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                            color = if (candidate.parsedCommentCount > 0) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer
-                    ) {
-                        Text(
-                            text = if (isTr) "Skor ${candidate.score}" else "Score ${candidate.score}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
+                    )
+                    SettingsStatusPill(
+                        text = if (isTr) "Skor ${candidate.score}" else "Score ${candidate.score}",
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
                 }
             }
             IconButton(

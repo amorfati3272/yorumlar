@@ -41,12 +41,20 @@ internal class MetadataLocalizationHelper(
                 var enrichedMedia = media
                 var tmdbId: Int? = extractTmdbIdFromEntity(media)
                 var backdropUrl = ""
+                var directors: List<CreditPerson> = emptyList()
+                var cast: List<CreditPerson> = emptyList()
 
                 val tmdbResult = fetchTmdbMovieDetails(media, preferTurkish)
                 if (tmdbResult != null) {
                     tmdbId = tmdbResult.tmdbId
                     if (tmdbResult.backdropUrl.isNotBlank()) {
                         backdropUrl = tmdbResult.backdropUrl
+                    }
+                    if (tmdbResult.directors.isNotEmpty()) {
+                        directors = tmdbResult.directors
+                    }
+                    if (tmdbResult.cast.isNotEmpty()) {
+                        cast = tmdbResult.cast
                     }
                     if (!tmdbResult.imdbId.isNullOrBlank() && enrichedMedia.imdbId.isNullOrBlank()) {
                         enrichedMedia = enrichedMedia.copy(imdbId = tmdbResult.imdbId)
@@ -71,18 +79,24 @@ internal class MetadataLocalizationHelper(
                     }
                 }
 
-                if (backdropUrl.isBlank()) {
-                    val cinemeta = fetchCinemetaMetaBackdrop(
+                if (backdropUrl.isBlank() || cast.isEmpty() || directors.isEmpty()) {
+                    val cinemeta = fetchCinemetaMetaEnrichment(
                         type = "movie",
                         imdbId = enrichedMedia.imdbId,
                         title = enrichedMedia.originalTitle.ifBlank { enrichedMedia.title }
                     )
                     if (cinemeta != null) {
-                        if (enrichedMedia.imdbId.isNullOrBlank() && !cinemeta.first.isNullOrBlank()) {
-                            enrichedMedia = enrichedMedia.copy(imdbId = cinemeta.first)
+                        if (enrichedMedia.imdbId.isNullOrBlank() && !cinemeta.imdbId.isNullOrBlank()) {
+                            enrichedMedia = enrichedMedia.copy(imdbId = cinemeta.imdbId)
                         }
-                        if (cinemeta.second.isNotBlank()) {
-                            backdropUrl = cinemeta.second
+                        if (backdropUrl.isBlank() && cinemeta.backdropUrl.isNotBlank()) {
+                            backdropUrl = cinemeta.backdropUrl
+                        }
+                        if (directors.isEmpty() && cinemeta.directors.isNotEmpty()) {
+                            directors = cinemeta.directors
+                        }
+                        if (cast.isEmpty() && cinemeta.cast.isNotEmpty()) {
+                            cast = cinemeta.cast
                         }
                     }
                 }
@@ -94,7 +108,9 @@ internal class MetadataLocalizationHelper(
                 SeriesDetailData(
                     media = enrichedMedia,
                     tmdbId = tmdbId,
-                    backdropUrl = backdropUrl
+                    backdropUrl = backdropUrl,
+                    directors = directors,
+                    cast = cast
                 )
             }.getOrDefault(
                 SeriesDetailData(
@@ -179,18 +195,29 @@ internal class MetadataLocalizationHelper(
                     ?: enrichedMedia.tvmazeId?.let { fetchTvMazeBackgroundImage(it) }
                     ?: resolveMetahubBackdropUrl(enrichedMedia.imdbId)
 
-                if (resolvedBackdropUrl.isBlank()) {
-                    val cinemeta = fetchCinemetaMetaBackdrop(
+                var directors = (tmdbLoc?.directors.orEmpty().ifEmpty { base.directors })
+                var cast = mergeCastCredits(tmdbLoc?.cast.orEmpty(), base.cast)
+
+                if (resolvedBackdropUrl.isBlank() || cast.isEmpty() || directors.isEmpty()) {
+                    val cinemeta = fetchCinemetaMetaEnrichment(
                         type = "series",
                         imdbId = enrichedMedia.imdbId,
                         title = enrichedMedia.originalTitle.ifBlank { enrichedMedia.title }
                     )
                     if (cinemeta != null) {
-                        if (enrichedMedia.imdbId.isNullOrBlank() && !cinemeta.first.isNullOrBlank()) {
-                            enrichedMedia = enrichedMedia.copy(imdbId = cinemeta.first)
+                        if (enrichedMedia.imdbId.isNullOrBlank() && !cinemeta.imdbId.isNullOrBlank()) {
+                            enrichedMedia = enrichedMedia.copy(imdbId = cinemeta.imdbId)
                         }
-                        resolvedBackdropUrl = cinemeta.second.ifBlank {
-                            resolveMetahubBackdropUrl(enrichedMedia.imdbId)
+                        if (resolvedBackdropUrl.isBlank()) {
+                            resolvedBackdropUrl = cinemeta.backdropUrl.ifBlank {
+                                resolveMetahubBackdropUrl(enrichedMedia.imdbId)
+                            }
+                        }
+                        if (directors.isEmpty() && cinemeta.directors.isNotEmpty()) {
+                            directors = cinemeta.directors
+                        }
+                        if (cast.isEmpty() && cinemeta.cast.isNotEmpty()) {
+                            cast = cinemeta.cast
                         }
                     }
                 }
@@ -200,7 +227,9 @@ internal class MetadataLocalizationHelper(
                     seasons = enrichedSeasons,
                     episodes = enrichedEpisodes,
                     tmdbId = resolvedTmdbId,
-                    backdropUrl = resolvedBackdropUrl
+                    backdropUrl = resolvedBackdropUrl,
+                    directors = directors,
+                    cast = cast
                 )
             }
         }.getOrDefault(
@@ -319,7 +348,7 @@ internal class MetadataLocalizationHelper(
         }
         if (tmdbId == null) return null
 
-        val details = fetchTmdbJson("/tv/$tmdbId?language=$lang") ?: return null
+        val details = fetchTmdbJson("/tv/$tmdbId?language=$lang&append_to_response=credits") ?: return null
         val title = details.optString("name", "").trim()
         val overview = details.optString("overview", "").trim()
         val seasonsArr = details.optJSONArray("seasons")
@@ -336,12 +365,17 @@ internal class MetadataLocalizationHelper(
         val backdropPath = details.optString("backdrop_path", "")
             .takeIf { it.isNotBlank() && it != "null" }
         val backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }.orEmpty()
+        val creators = parseTmdbCreators(details.optJSONArray("created_by"))
+        val (crewDirectors, castList) = parseTmdbCredits(details.optJSONObject("credits"))
+        val directors = (creators + crewDirectors).distinctBy { it.name.lowercase() }.take(4)
         return TmdbShowLocalization(
             tmdbId = tmdbId,
             title = title,
             overview = overview,
             seasonOverviews = seasonMap,
-            backdropUrl = backdropUrl
+            backdropUrl = backdropUrl,
+            directors = directors,
+            cast = castList
         )
     }
 
@@ -375,8 +409,91 @@ internal class MetadataLocalizationHelper(
         val title: String,
         val overview: String,
         val backdropUrl: String,
-        val imdbId: String?
+        val imdbId: String?,
+        val directors: List<CreditPerson> = emptyList(),
+        val cast: List<CreditPerson> = emptyList()
     )
+
+    private data class CinemetaMetaEnrichment(
+        val imdbId: String?,
+        val backdropUrl: String,
+        val directors: List<CreditPerson>,
+        val cast: List<CreditPerson>
+    )
+
+    private fun parseTmdbCreators(arr: JSONArray?): List<CreditPerson> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val name = obj.optString("name", "").trim()
+            if (name.isBlank()) return@mapNotNull null
+            val profile = obj.optString("profile_path", "").takeIf { it.isNotBlank() && it != "null" }
+            CreditPerson(
+                name = name,
+                role = "Creator",
+                isDirector = true,
+                imageUrl = profile?.let { "https://image.tmdb.org/t/p/w185$it" }.orEmpty()
+            )
+        }
+    }
+
+    private fun parseTmdbCredits(credits: JSONObject?): Pair<List<CreditPerson>, List<CreditPerson>> {
+        if (credits == null) return emptyList<CreditPerson>() to emptyList()
+        val crewArr = credits.optJSONArray("crew")
+        val directors = if (crewArr != null) {
+            (0 until crewArr.length()).mapNotNull { i ->
+                val obj = crewArr.optJSONObject(i) ?: return@mapNotNull null
+                val job = obj.optString("job", "")
+                if (!job.equals("Director", ignoreCase = true)) return@mapNotNull null
+                val name = obj.optString("name", "").trim()
+                if (name.isBlank()) return@mapNotNull null
+                val profile = obj.optString("profile_path", "").takeIf { it.isNotBlank() && it != "null" }
+                CreditPerson(
+                    name = name,
+                    role = "Director",
+                    isDirector = true,
+                    imageUrl = profile?.let { "https://image.tmdb.org/t/p/w185$it" }.orEmpty()
+                )
+            }.distinctBy { it.name.lowercase() }.take(4)
+        } else emptyList()
+
+        val castArr = credits.optJSONArray("cast")
+        val cast = if (castArr != null) {
+            (0 until castArr.length().coerceAtMost(14)).mapNotNull { i ->
+                val obj = castArr.optJSONObject(i) ?: return@mapNotNull null
+                val name = obj.optString("name", "").trim()
+                if (name.isBlank()) return@mapNotNull null
+                val character = obj.optString("character", "").trim()
+                val profile = obj.optString("profile_path", "").takeIf { it.isNotBlank() && it != "null" }
+                CreditPerson(
+                    name = name,
+                    role = character,
+                    isDirector = false,
+                    imageUrl = profile?.let { "https://image.tmdb.org/t/p/w185$it" }.orEmpty()
+                )
+            }.distinctBy { it.name.lowercase() }
+        } else emptyList()
+
+        return directors to cast
+    }
+
+    private fun mergeCastCredits(primary: List<CreditPerson>, secondary: List<CreditPerson>): List<CreditPerson> {
+        val byName = LinkedHashMap<String, CreditPerson>()
+        (primary + secondary).forEach { person ->
+            val key = person.name.trim().lowercase()
+            if (key.isBlank()) return@forEach
+            val existing = byName[key]
+            if (existing == null) {
+                byName[key] = person
+            } else {
+                byName[key] = existing.copy(
+                    role = existing.role.ifBlank { person.role },
+                    imageUrl = existing.imageUrl.ifBlank { person.imageUrl }
+                )
+            }
+        }
+        return byName.values.take(14)
+    }
 
     private fun fetchTmdbMovieDetails(
         media: MediaItemEntity,
@@ -402,7 +519,7 @@ internal class MetadataLocalizationHelper(
         }
         if (tmdbId == null) return null
 
-        val details = fetchTmdbJson("/movie/$tmdbId?language=$lang") ?: return null
+        val details = fetchTmdbJson("/movie/$tmdbId?language=$lang&append_to_response=credits") ?: return null
         val title = details.optString("title", "").trim()
         val overview = details.optString("overview", "").trim()
         val backdropPath = details.optString("backdrop_path", "")
@@ -410,26 +527,72 @@ internal class MetadataLocalizationHelper(
         val backdropUrl = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }.orEmpty()
         val imdbId = details.optString("imdb_id", "")
             .takeIf { it.startsWith("tt", ignoreCase = true) }
+        val (directors, cast) = parseTmdbCredits(details.optJSONObject("credits"))
         return TmdbMovieDetailsResult(
             tmdbId = tmdbId,
             title = title,
             overview = overview,
             backdropUrl = backdropUrl,
-            imdbId = imdbId
+            imdbId = imdbId,
+            directors = directors,
+            cast = cast
         )
     }
 
     /**
-     * Zero-key fallback using Cinemeta public metadata to resolve IMDb ID & widescreen background
-     * for movies and series that lack a TMDB key or IMDb ID.
+     * Zero-key fallback using Cinemeta public metadata to resolve IMDb ID, widescreen background,
+     * directors, and cast for movies and series without requiring a TMDB API key.
      */
-    private fun fetchCinemetaMetaBackdrop(
+    private fun fetchCinemetaMetaEnrichment(
         type: String,
         imdbId: String?,
         title: String
-    ): Pair<String?, String>? = runCatching {
+    ): CinemetaMetaEnrichment? = runCatching {
         var resolvedImdb = imdbId?.takeIf { it.startsWith("tt", ignoreCase = true) }
         var background = ""
+        val directors = mutableListOf<CreditPerson>()
+        val cast = mutableListOf<CreditPerson>()
+
+        fun extractCreditsFromMeta(meta: JSONObject?) {
+            if (meta == null) return
+            if (background.isBlank()) {
+                background = meta.optString("background", "")
+                    .takeIf { it.startsWith("http") }.orEmpty()
+            }
+            if (directors.isEmpty()) {
+                val dirArr = meta.optJSONArray("director")
+                if (dirArr != null) {
+                    for (i in 0 until dirArr.length().coerceAtMost(4)) {
+                        val n = dirArr.optString(i, "").trim()
+                        if (n.isNotBlank()) {
+                            directors.add(CreditPerson(name = n, role = "Director", isDirector = true))
+                        }
+                    }
+                }
+                if (directors.isEmpty()) {
+                    val writerArr = meta.optJSONArray("writer")
+                    if (writerArr != null) {
+                        for (i in 0 until writerArr.length().coerceAtMost(2)) {
+                            val n = writerArr.optString(i, "").trim()
+                            if (n.isNotBlank()) {
+                                directors.add(CreditPerson(name = n, role = "Creator", isDirector = true))
+                            }
+                        }
+                    }
+                }
+            }
+            if (cast.isEmpty()) {
+                val castArr = meta.optJSONArray("cast")
+                if (castArr != null) {
+                    for (i in 0 until castArr.length().coerceAtMost(12)) {
+                        val n = castArr.optString(i, "").trim()
+                        if (n.isNotBlank()) {
+                            cast.add(CreditPerson(name = n, role = "", isDirector = false))
+                        }
+                    }
+                }
+            }
+        }
 
         if (resolvedImdb == null && title.isNotBlank()) {
             val encoded = URLEncoder.encode(title.trim(), "UTF-8").replace("+", "%20")
@@ -442,25 +605,28 @@ internal class MetadataLocalizationHelper(
                 val first = metas?.optJSONObject(0) ?: return@use
                 resolvedImdb = first.optString("imdb_id", "").ifBlank { first.optString("id", "") }
                     .takeIf { it.startsWith("tt", ignoreCase = true) }
-                background = first.optString("background", "")
-                    .takeIf { it.startsWith("http") }.orEmpty()
+                extractCreditsFromMeta(first)
             }
         }
 
-        if (background.isBlank() && resolvedImdb != null) {
+        if (resolvedImdb != null && (background.isBlank() || cast.isEmpty() || directors.isEmpty())) {
             val metaReq = Request.Builder()
                 .url("https://v3-cinemeta.strem.io/meta/$type/$resolvedImdb.json")
                 .build()
             client.newCall(metaReq).execute().use { resp ->
                 if (!resp.isSuccessful) return@use
                 val meta = JSONObject(resp.body?.string().orEmpty()).optJSONObject("meta")
-                background = meta?.optString("background", "")
-                    ?.takeIf { it.startsWith("http") }.orEmpty()
+                extractCreditsFromMeta(meta)
             }
         }
 
-        if (resolvedImdb != null || background.isNotBlank()) {
-            resolvedImdb to background
+        if (resolvedImdb != null || background.isNotBlank() || cast.isNotEmpty() || directors.isNotEmpty()) {
+            CinemetaMetaEnrichment(
+                imdbId = resolvedImdb,
+                backdropUrl = background,
+                directors = directors.distinctBy { it.name.lowercase() },
+                cast = cast.distinctBy { it.name.lowercase() }
+            )
         } else {
             null
         }
@@ -534,21 +700,22 @@ internal class MetadataLocalizationHelper(
     }
 
     private fun fetchTvMazeEmbeddedShow(media: MediaItemEntity): JSONObject? {
+        val embed = "embed[]=seasons&embed[]=episodes&embed[]=cast&embed[]=crew"
         media.tvmazeId?.let { id ->
-            fetchJsonObject("https://api.tvmaze.com/shows/$id?embed[]=seasons&embed[]=episodes")
+            fetchJsonObject("https://api.tvmaze.com/shows/$id?$embed")
                 ?.let { return it }
         }
         media.imdbId?.takeIf { it.startsWith("tt") }?.let { imdb ->
             val lookup = fetchJsonObject("https://api.tvmaze.com/lookup/shows?imdb=$imdb")
             val resolvedId = lookup?.optInt("id", 0) ?: 0
             if (resolvedId > 0) {
-                fetchJsonObject("https://api.tvmaze.com/shows/$resolvedId?embed[]=seasons&embed[]=episodes")
+                fetchJsonObject("https://api.tvmaze.com/shows/$resolvedId?$embed")
                     ?.let { return it }
             }
         }
         val queryTitle = media.originalTitle.ifBlank { media.title }
         val encoded = URLEncoder.encode(queryTitle, "UTF-8")
-        return fetchJsonObject("https://api.tvmaze.com/singlesearch/shows?q=$encoded&embed[]=seasons&embed[]=episodes")
+        return fetchJsonObject("https://api.tvmaze.com/singlesearch/shows?q=$encoded&$embed")
     }
 
     private fun fetchJsonObject(url: String): JSONObject? = runCatching {
@@ -594,6 +761,8 @@ internal class MetadataLocalizationHelper(
         val embedded = show.optJSONObject("_embedded")
         val episodes = embedded?.optJSONArray("episodes")?.let { parseEpisodesArray(it) } ?: emptyList()
         val rawSeasons = embedded?.optJSONArray("seasons")?.let { parseSeasonsArray(it) } ?: emptyList()
+        val tvMazeCast = embedded?.optJSONArray("cast")?.let { parseTvMazeCastArray(it) } ?: emptyList()
+        val tvMazeDirectors = embedded?.optJSONArray("crew")?.let { parseTvMazeCrewDirectors(it) } ?: emptyList()
 
         val episodeCountBySeason = episodes.groupingBy { it.season }.eachCount()
         val seasons = if (rawSeasons.isNotEmpty()) {
@@ -637,9 +806,53 @@ internal class MetadataLocalizationHelper(
             networkName = network,
             status = status,
             seasons = seasons,
-            episodes = episodes
+            episodes = episodes,
+            directors = tvMazeDirectors,
+            cast = tvMazeCast
         )
     }
+
+    private fun parseTvMazeCastArray(arr: JSONArray): List<CreditPerson> =
+        (0 until arr.length().coerceAtMost(14)).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val person = obj.optJSONObject("person") ?: return@mapNotNull null
+            val name = person.optString("name", "").trim()
+            if (name.isBlank()) return@mapNotNull null
+            val charName = obj.optJSONObject("character")?.optString("name", "").orEmpty().trim()
+            val img = person.optJSONObject("image")
+            val photo = img?.optString("medium")?.takeIf { it.startsWith("http") }
+                ?: img?.optString("original")?.takeIf { it.startsWith("http") }
+                ?: ""
+            CreditPerson(
+                name = name,
+                role = charName,
+                isDirector = false,
+                imageUrl = photo
+            )
+        }.distinctBy { it.name.lowercase() }
+
+    private fun parseTvMazeCrewDirectors(arr: JSONArray): List<CreditPerson> =
+        (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val roleType = obj.optString("type", "").trim()
+            if (!roleType.equals("Creator", ignoreCase = true) &&
+                !roleType.equals("Director", ignoreCase = true) &&
+                !roleType.equals("Showrunner", ignoreCase = true)
+            ) return@mapNotNull null
+            val person = obj.optJSONObject("person") ?: return@mapNotNull null
+            val name = person.optString("name", "").trim()
+            if (name.isBlank()) return@mapNotNull null
+            val img = person.optJSONObject("image")
+            val photo = img?.optString("medium")?.takeIf { it.startsWith("http") }
+                ?: img?.optString("original")?.takeIf { it.startsWith("http") }
+                ?: ""
+            CreditPerson(
+                name = name,
+                role = roleType,
+                isDirector = true,
+                imageUrl = photo
+            )
+        }.distinctBy { it.name.lowercase() }.take(4)
 
     private fun parseSeasonsArray(arr: JSONArray): List<SeasonInfo> =
         (0 until arr.length()).mapNotNull { i ->

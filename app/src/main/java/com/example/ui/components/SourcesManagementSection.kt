@@ -128,16 +128,12 @@ fun SourceTargetCard(
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
             }
         },
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(
-            width = 1.dp,
-            color = when {
-                requiresVerify -> StatusCloudflare.copy(alpha = 0.35f)
-                effectiveEnabled -> MaterialTheme.colorScheme.outlineVariant
-                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-            }
-        ),
+        shape = RoundedCornerShape(16.dp),
+        color = if (requiresVerify) {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
+        },
         modifier = Modifier
             .fillMaxWidth()
             .testTag("source_card_${target.id}")
@@ -243,7 +239,7 @@ fun SourceTargetCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             // Compact Metadata Badges
             Row(
@@ -251,11 +247,6 @@ fun SourceTargetCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                CompactBadge(
-                    text = groupShortLabel,
-                    bg = groupAccent.copy(alpha = 0.14f),
-                    fg = groupAccent
-                )
                 primaryTag?.let { tag ->
                     CompactBadge(
                         text = tag,
@@ -422,15 +413,17 @@ fun AddCustomSourceDialog(
                     shape = RoundedCornerShape(12.dp)
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
+                    EditorialChip(
+                        label = strings.groupStreaming,
                         selected = selectedGroup == SourceGroups.STREAMING,
                         onClick = { selectedGroup = SourceGroups.STREAMING },
-                        label = { Text(strings.groupStreaming, maxLines = 1) }
+                        compact = true
                     )
-                    FilterChip(
+                    EditorialChip(
+                        label = strings.groupCommunity,
                         selected = selectedGroup == SourceGroups.COMMUNITY,
                         onClick = { selectedGroup = SourceGroups.COMMUNITY },
-                        label = { Text(strings.groupCommunity, maxLines = 1) }
+                        compact = true
                     )
                 }
             }

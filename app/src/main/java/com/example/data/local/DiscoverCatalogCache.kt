@@ -98,7 +98,7 @@ internal object DiscoverCatalogCache {
                         itemsArr.optJSONObject(j)?.let(::jsonToMedia)?.let(::add)
                     }
                 }
-                if (id.isNotBlank() && items.isNotEmpty()) {
+                if (id.isNotBlank() && id in DiscoverCatalogRegistry.validIds && items.isNotEmpty()) {
                     add(
                         DiscoverRow(
                             id = id,

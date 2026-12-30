@@ -87,7 +87,7 @@ internal fun DiscoverCatalogRail(
     ranked: Boolean = false
 ) {
     val title = if (language == AppLanguage.TR) row.titleTr else row.titleEn
-    val icon = if (row.provider == DiscoverProvider.CINEMETA || ranked) {
+    val icon = if (ranked || row.provider == DiscoverProvider.TMDB) {
         Icons.Outlined.LocalFireDepartment
     } else {
         Icons.Outlined.AutoAwesome
@@ -161,8 +161,8 @@ internal fun DiscoverRowHeader(
     accentIsAmber: Boolean = false
 ) {
     val accent = when {
-        accentIsAmber || provider == DiscoverProvider.CINEMETA -> MaterialTheme.colorScheme.secondary
-        provider == DiscoverProvider.TRAKT -> MaterialTheme.colorScheme.tertiary
+        accentIsAmber || provider == DiscoverProvider.TMDB -> MaterialTheme.colorScheme.secondary
+        provider == DiscoverProvider.TVMAZE -> MaterialTheme.colorScheme.tertiary
         else -> MaterialTheme.colorScheme.primary
     }
     Row(

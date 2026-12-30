@@ -240,24 +240,11 @@ class AppSmokeCrashTest {
             composeRule.waitForIdle()
         }
 
-        // Navigate to Settings: verify no "All" scraper chip (only Sites & Community), Verification Tasks card moved to General tab & Cinemeta is default active catalog
+        // Navigate to Settings: lands on General & Catalog tab with visible General/Sources switcher
         composeRule.onNodeWithTag("nav_settings").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("source_group_chip_ALL").assertDoesNotExist()
-        composeRule.onNodeWithTag("source_group_chip_STREAMING").assertExists()
-        composeRule.onNodeWithTag("source_group_chip_COMMUNITY").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("settings_verification_tasks_card").assertDoesNotExist()
-        composeRule.onNodeWithTag("settings_tab_general").assertDoesNotExist()
-        composeRule.onNodeWithTag("settings_title_cycle_btn").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("settings_verification_tasks_card").assertExists()
-        composeRule.onNodeWithTag("settings_start_verification_tasks_btn").assertExists()
-        composeRule.onNodeWithTag("settings_list")
-            .performScrollToNode(hasTestTag("settings_active_catalogs_header"))
-        composeRule.onNodeWithTag("settings_active_catalogs_header").assertExists()
-        composeRule.onNodeWithTag("active_catalog_chip_cinemeta_top_series").assertExists()
-        composeRule.onNodeWithTag("active_catalog_chip_cinemeta_top_movies").assertExists()
+        composeRule.onNodeWithTag("settings_tab_general").assertExists()
+        composeRule.onNodeWithTag("settings_tab_sources").assertExists()
         composeRule.onNodeWithTag("settings_list")
             .performScrollToNode(hasTestTag("theme_chip_light"))
         composeRule.onNodeWithTag("theme_chip_light").performClick()
@@ -270,6 +257,34 @@ class AppSmokeCrashTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("header_align_right_chip").performClick()
         composeRule.waitForIdle()
+
+        // Verify unified Discover Catalog rows & collapsible TMDB key row
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("catalog_row_catalog_trending"))
+        composeRule.onNodeWithTag("catalog_row_catalog_trending").assertExists()
+        composeRule.onNodeWithTag("catalog_row_catalog_popular_series").assertExists()
+        composeRule.onNodeWithTag("catalog_row_catalog_popular_movies").assertExists()
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("settings_keys_expand_row"))
+        composeRule.onNodeWithTag("settings_keys_expand_row").assertExists()
+
+        // Switch to Sources tab and verify group chips + collapsible Source Tools
+        composeRule.onNodeWithTag("settings_list").performScrollToIndex(0)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_tab_sources").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("source_group_chip_ALL").assertDoesNotExist()
+        composeRule.onNodeWithTag("source_group_chip_STREAMING").assertExists()
+        composeRule.onNodeWithTag("source_group_chip_COMMUNITY").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("sources_tools_toggle"))
+        composeRule.onNodeWithTag("sources_tools_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("check_domains_button"))
+        composeRule.onNodeWithTag("check_domains_button").assertExists()
+        composeRule.onNodeWithTag("settings_verification_tasks_card").assertExists()
 
         // Verify community scraper defaults: only trakt & letterboxd enabled
         runBlocking {

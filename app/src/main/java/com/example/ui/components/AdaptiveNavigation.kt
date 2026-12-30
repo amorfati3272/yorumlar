@@ -82,17 +82,24 @@ fun FloatingBottomNavPill(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    0.0f to Color.Transparent,
+                    0.35f to MaterialTheme.colorScheme.background.copy(alpha = 0.78f),
+                    1.0f to MaterialTheme.colorScheme.background
+                )
+            )
             .padding(horizontal = 18.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
             shape = RoundedCornerShape(30.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
             tonalElevation = 6.dp,
             shadowElevation = 10.dp,
             border = BorderStroke(
                 1.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
             ),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -160,12 +167,25 @@ fun FloatingBottomNavPill(
                             .testTag(item.testTag),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
-                            contentDescription = null,
-                            tint = contentTint,
-                            modifier = Modifier.size(23.dp)
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                                contentDescription = null,
+                                tint = contentTint,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            if (isSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 12.dp, height = 3.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
+                                )
+                            }
+                        }
                     }
                 }
             }

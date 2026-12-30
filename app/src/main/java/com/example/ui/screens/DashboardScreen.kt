@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,17 +45,17 @@ import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -65,6 +67,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -101,6 +104,8 @@ import com.example.i18n.LocalAppStrings
 import com.example.ui.components.CinemaEmptyStateCard
 import com.example.ui.components.CloudflarePendingStrip
 import com.example.ui.components.CommentCard
+import com.example.ui.components.EditorialChip
+import com.example.ui.components.EditorialChipTone
 import com.example.ui.components.EditorialCycleTitle
 import com.example.ui.components.EditorialHeaderHintPill
 import com.example.ui.components.EditorialIconActionButton
@@ -127,7 +132,7 @@ private data class PulseTitleItem(
     val posterUrl: String
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun DashboardScreen(
     searchQuery: String,
@@ -165,6 +170,7 @@ fun DashboardScreen(
     isRepairingDomains: Boolean = false,
     onRepairFailingDomains: ((List<String>) -> Unit)? = null,
     onVerifyAllCloudflareTasks: ((List<CloudflareChallengeTask>) -> Unit)? = null,
+    onAutoTranslateBatch: ((List<AggregatedCommentEntity>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -178,6 +184,9 @@ fun DashboardScreen(
     var selectedPlatform by remember { mutableStateOf("ALL") }
     var showAllTitles by remember { mutableStateOf(false) }
     var showSeenHistory by remember { mutableStateOf(false) }
+    var showFilterPanel by rememberSaveable { mutableStateOf(false) }
+    var compactComments by rememberSaveable { mutableStateOf(true) }
+    var autoBlurSpoilers by rememberSaveable { mutableStateOf(true) }
     var shuffleSeed by remember { mutableStateOf(1) }
 
     LaunchedEffect(showSearchBar) {
@@ -367,6 +376,14 @@ fun DashboardScreen(
     val analyzedTotal = (posCount + neuCount + negCount).coerceAtLeast(1)
 
     val isTr = strings.navDiscover == "Keşfet"
+    val batchTranslateKey = remember(filteredComments) {
+        filteredComments.take(16).joinToString(",") { it.id }
+    }
+    LaunchedEffect(batchTranslateKey, isTr) {
+        if (isTr && filteredComments.isNotEmpty()) {
+            onAutoTranslateBatch?.invoke(filteredComments)
+        }
+    }
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val showStickyHeader by remember {
@@ -476,8 +493,8 @@ fun DashboardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("dashboard_list"),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // Editorial Masthead (right-aligned by default, configurable in Settings)
             item {
@@ -645,18 +662,36 @@ fun DashboardScreen(
                                                     .clip(CircleShape)
                                             )
                                         } else {
+                                            val monogram = remember(item.title) {
+                                                item.title.trim()
+                                                    .split(Regex("\\s+"))
+                                                    .filter { it.isNotBlank() }
+                                                    .take(2)
+                                                    .joinToString("") { it.first().uppercaseChar().toString() }
+                                                    .ifBlank { "?" }
+                                            }
+                                            val badgeBg = when (kotlin.math.abs(item.title.hashCode()) % 3) {
+                                                0 -> MaterialTheme.colorScheme.primaryContainer
+                                                1 -> MaterialTheme.colorScheme.secondaryContainer
+                                                else -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.22f)
+                                            }
+                                            val badgeFg = when (kotlin.math.abs(item.title.hashCode()) % 3) {
+                                                0 -> MaterialTheme.colorScheme.onPrimaryContainer
+                                                1 -> MaterialTheme.colorScheme.onSecondaryContainer
+                                                else -> MaterialTheme.colorScheme.tertiary
+                                            }
                                             Box(
                                                 modifier = Modifier
                                                     .size(32.dp)
                                                     .clip(CircleShape)
-                                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                                    .background(badgeBg),
                                                 contentAlignment = Alignment.Center
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.Movie,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.size(16.dp)
+                                                Text(
+                                                    text = monogram,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = badgeFg,
+                                                    maxLines = 1
                                                 )
                                             }
                                         }
@@ -666,15 +701,19 @@ fun DashboardScreen(
                                             color = if (isFocused) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.widthIn(max = 168.dp)
+                                            modifier = Modifier.widthIn(max = 196.dp)
                                         )
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                            color = if (isFocused) {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                            }
                                         ) {
                                             Text(
                                                 text = "${item.count}",
-                                                style = MaterialTheme.typography.labelSmall,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                                 color = MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
@@ -743,71 +782,24 @@ fun DashboardScreen(
                     )
                     items(groupTabs) { (key, label) ->
                         val isSelected = selectedGroup == key
-                        FilterChip(
+                        EditorialChip(
+                            label = label,
                             selected = isSelected,
                             onClick = {
                                 selectedGroup = key
                                 selectedPlatform = "ALL"
                             },
-                            leadingIcon = if (key == "FAVORITES") {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Outlined.BookmarkBorder,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            } else null,
-                            label = {
-                                Text(
-                                    text = label,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                                )
-                            },
-                            shape = RoundedCornerShape(50),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                            ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = isSelected,
-                                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                                selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
-                            ),
+                            leadingIcon = if (key == "FAVORITES") Icons.Outlined.BookmarkBorder else null,
                             modifier = Modifier.testTag("dashboard_group_tab_$key")
                         )
                     }
                     if (seenCommentCount > 0 && searchQuery.isBlank() && feedMode == "DISCOVER" && selectedGroup != "FAVORITES") {
                         item {
-                            FilterChip(
+                            EditorialChip(
+                                label = if (showSeenHistory) strings.feedShowAllHistory else strings.feedUnseenOnly,
                                 selected = showSeenHistory,
                                 onClick = { showSeenHistory = !showSeenHistory },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.History,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                label = {
-                                    Text(if (showSeenHistory) strings.feedShowAllHistory else strings.feedUnseenOnly)
-                                },
-                                shape = RoundedCornerShape(50),
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = showSeenHistory,
-                                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                                    selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
-                                ),
+                                leadingIcon = Icons.Outlined.History,
                                 modifier = Modifier.testTag("dashboard_seen_history_toggle")
                             )
                         }
@@ -816,15 +808,25 @@ fun DashboardScreen(
                         item {
                             AssistChip(
                                 onClick = onClearHiddenTitles,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = AssistChipDefaults.assistChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.62f),
+                                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    leadingIconContentColor = MaterialTheme.colorScheme.secondary
+                                ),
+                                border = null,
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Outlined.Restore,
                                         contentDescription = strings.restoreHiddenTitles,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(15.dp)
                                     )
                                 },
                                 label = {
-                                    Text("${hiddenMediaTitles.size} ${strings.hiddenTitlesChipFormat} • ${strings.restoreHiddenTitles}")
+                                    Text(
+                                        text = "${hiddenMediaTitles.size} ${strings.hiddenTitlesChipFormat} • ${strings.restoreHiddenTitles}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium)
+                                    )
                                 },
                                 modifier = Modifier.testTag("dashboard_restore_hidden_chip")
                             )
@@ -857,106 +859,158 @@ fun DashboardScreen(
                 }
             }
 
-            // Sentiment, Sort & Platform filter chips
+            // Compact Sort row + collapsible Sentiment & Platform filter drawer
             if (visibleComments.isNotEmpty()) {
-                item {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        val sortChips = listOf(
-                            "NEWEST" to (if (isTr) "En Yeni" else "Newest"),
-                            "DETAILED" to (if (isTr) "En Detaylı" else "Most Detailed"),
-                            "SENTIMENT" to (if (isTr) "En Olumlu" else "Top Sentiment")
-                        )
-                        items(sortChips) { (key, label) ->
-                            val isSelected = selectedSort == key
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = { selectedSort = key },
-                                label = { Text(label, maxLines = 1, softWrap = false) },
-                                shape = RoundedCornerShape(50),
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
+                item(key = "dashboard_sort_and_filter_bar") {
+                    val activeFilterCount = (if (selectedSentiment != "ALL") 1 else 0) +
+                        (if (selectedPlatform != "ALL") 1 else 0)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            val sortChips = listOf(
+                                "NEWEST" to (if (isTr) "En Yeni" else "Newest"),
+                                "DETAILED" to (if (isTr) "En Detaylı" else "Most Detailed"),
+                                "SENTIMENT" to (if (isTr) "En Olumlu" else "Top Sentiment")
+                            )
+                            items(sortChips) { (key, label) ->
+                                val isSelected = selectedSort == key
+                                EditorialChip(
+                                    label = label,
                                     selected = isSelected,
-                                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                                    selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                                ),
-                                modifier = Modifier.testTag("dashboard_sort_$key")
-                            )
-                        }
-                        val sentimentChips = listOf(
-                            "ALL" to strings.allSentiments,
-                            "POSITIVE" to strings.positive,
-                            "NEUTRAL" to strings.neutral,
-                            "NEGATIVE" to strings.negative
-                        )
-                        items(sentimentChips) { (key, label) ->
-                            val isSelected = selectedSentiment == key
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = { selectedSentiment = key },
-                                label = { Text(label, maxLines = 1, softWrap = false) },
-                                shape = RoundedCornerShape(50),
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = isSelected,
-                                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                                    selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                                    onClick = { selectedSort = key },
+                                    tone = EditorialChipTone.PRIMARY,
+                                    modifier = Modifier.testTag("dashboard_sort_$key")
                                 )
-                            )
-                        }
-                        item {
-                            val isAllPlatform = selectedPlatform == "ALL"
-                            FilterChip(
-                                selected = isAllPlatform,
-                                onClick = { selectedPlatform = "ALL" },
-                                label = { Text(strings.allPlatforms, maxLines = 1, softWrap = false) },
-                                shape = RoundedCornerShape(50),
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = isAllPlatform,
-                                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                                    selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                            }
+                            item(key = "dashboard_spoiler_shield_toggle") {
+                                EditorialChip(
+                                    label = if (isTr) "Spoiler Kalkanı" else "Spoiler Shield",
+                                    selected = autoBlurSpoilers,
+                                    onClick = { autoBlurSpoilers = !autoBlurSpoilers },
+                                    leadingIcon = Icons.Outlined.VisibilityOff,
+                                    tone = EditorialChipTone.SECONDARY,
+                                    modifier = Modifier.testTag("dashboard_spoiler_shield_chip")
                                 )
-                            )
-                        }
-                        items(availablePlatforms) { platform ->
-                            val isSelected = selectedPlatform == platform
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = {
-                                    selectedPlatform = if (isSelected) "ALL" else platform
-                                },
-                                label = { Text(platform, maxLines = 1, softWrap = false) },
-                                shape = RoundedCornerShape(50),
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = isSelected,
-                                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                                    selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                            }
+                            item(key = "dashboard_compact_toggle") {
+                                EditorialChip(
+                                    label = if (isTr) "Kompakt" else "Compact",
+                                    selected = compactComments,
+                                    onClick = { compactComments = !compactComments },
+                                    tone = EditorialChipTone.TERTIARY,
+                                    modifier = Modifier.testTag("dashboard_compact_toggle_chip")
                                 )
-                            )
+                            }
+                            item(key = "dashboard_filter_toggle") {
+                                val highlighted = showFilterPanel || activeFilterCount > 0
+                                val filterLabel = buildString {
+                                    append(if (isTr) "Filtrele" else "Filter")
+                                    if (activeFilterCount > 0) append(" ($activeFilterCount)")
+                                }
+                                EditorialChip(
+                                    label = filterLabel,
+                                    selected = highlighted,
+                                    onClick = { showFilterPanel = !showFilterPanel },
+                                    leadingIcon = Icons.Outlined.Tune,
+                                    modifier = Modifier.testTag("dashboard_filter_toggle_chip")
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = showFilterPanel,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (isTr) "Duygu" else "Sentiment",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (activeFilterCount > 0) {
+                                            Text(
+                                                text = if (isTr) "Temizle" else "Clear",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable {
+                                                        selectedSentiment = "ALL"
+                                                        selectedPlatform = "ALL"
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        val sentimentChips = listOf(
+                                            "ALL" to strings.allSentiments,
+                                            "POSITIVE" to strings.positive,
+                                            "NEUTRAL" to strings.neutral,
+                                            "NEGATIVE" to strings.negative
+                                        )
+                                        sentimentChips.forEach { (key, label) ->
+                                            EditorialChip(
+                                                label = label,
+                                                selected = selectedSentiment == key,
+                                                onClick = { selectedSentiment = key },
+                                                compact = true
+                                            )
+                                        }
+                                    }
+                                    if (availablePlatforms.isNotEmpty()) {
+                                        Text(
+                                            text = if (isTr) "Platform" else "Platform",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            EditorialChip(
+                                                label = strings.allPlatforms,
+                                                selected = selectedPlatform == "ALL",
+                                                onClick = { selectedPlatform = "ALL" },
+                                                compact = true
+                                            )
+                                            availablePlatforms.forEach { platform ->
+                                                val isSelected = selectedPlatform == platform
+                                                EditorialChip(
+                                                    label = platform,
+                                                    selected = isSelected,
+                                                    onClick = {
+                                                        selectedPlatform = if (isSelected) "ALL" else platform
+                                                    },
+                                                    compact = true
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -986,6 +1040,8 @@ fun DashboardScreen(
                         forceRevealMediaTitle = showAllTitles,
                         isTranslating = comment.id in translatingCommentIds,
                         isMediaTracked = isTracked,
+                        autoBlurSpoilers = autoBlurSpoilers,
+                        compact = compactComments,
                         onOpenMediaTitle = onOpenSeriesByTitle,
                         onQuickAddLibrary = onQuickAddLibrary,
                         onHideMediaTitle = onHideMediaTitle,
@@ -1024,32 +1080,14 @@ fun DashboardScreen(
                         )
                         items(groupTabs, key = { "sticky_grp_${it.first}" }) { (key, label) ->
                             val isSelected = selectedGroup == key
-                            FilterChip(
+                            EditorialChip(
+                                label = label,
                                 selected = isSelected,
                                 onClick = {
                                     selectedGroup = key
                                     selectedPlatform = "ALL"
                                 },
-                                label = {
-                                    Text(
-                                        text = label,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                                    )
-                                },
-                                shape = RoundedCornerShape(50),
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = isSelected,
-                                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                                    selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
-                                ),
+                                compact = true,
                                 modifier = Modifier.testTag("dashboard_sticky_group_$key")
                             )
                         }
@@ -1060,23 +1098,12 @@ fun DashboardScreen(
                                 "SENTIMENT" to (if (isTr) "En Olumlu" else "Top Sentiment")
                             )
                             items(sortChips, key = { "sticky_sort_${it.first}" }) { (key, label) ->
-                                val isSelected = selectedSort == key
-                                FilterChip(
-                                    selected = isSelected,
+                                EditorialChip(
+                                    label = label,
+                                    selected = selectedSort == key,
                                     onClick = { selectedSort = key },
-                                    label = { Text(label, maxLines = 1, softWrap = false) },
-                                    shape = RoundedCornerShape(50),
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
-                                        selected = isSelected,
-                                        borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                                        selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                                    ),
+                                    tone = EditorialChipTone.PRIMARY,
+                                    compact = true,
                                     modifier = Modifier.testTag("dashboard_sticky_sort_$key")
                                 )
                             }
@@ -1087,24 +1114,13 @@ fun DashboardScreen(
                             )
                             items(sentimentChips, key = { "sticky_sent_${it.first}" }) { (key, label) ->
                                 val isSelected = selectedSentiment == key
-                                FilterChip(
+                                EditorialChip(
+                                    label = label,
                                     selected = isSelected,
                                     onClick = {
                                         selectedSentiment = if (isSelected) "ALL" else key
                                     },
-                                    label = { Text(label, maxLines = 1, softWrap = false) },
-                                    shape = RoundedCornerShape(50),
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
-                                        selected = isSelected,
-                                        borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                                        selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
-                                    ),
+                                    compact = true,
                                     modifier = Modifier.testTag("dashboard_sticky_sentiment_$key")
                                 )
                             }

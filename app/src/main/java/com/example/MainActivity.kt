@@ -116,6 +116,8 @@ fun YorumlarApp(
     val latestSnapshot by viewModel.latestSnapshot.collectAsStateWithLifecycle()
     val discoverCatalog by viewModel.discoverCatalog.collectAsStateWithLifecycle()
     val isLoadingDiscover by viewModel.isLoadingDiscover.collectAsStateWithLifecycle()
+    val selectedDiscoverGenre by viewModel.selectedDiscoverGenre.collectAsStateWithLifecycle()
+    val discoverGenreJumpNonce by viewModel.discoverGenreJumpNonce.collectAsStateWithLifecycle()
     val genreCatalogItems by viewModel.genreCatalogItems.collectAsStateWithLifecycle()
     val isLoadingGenre by viewModel.isLoadingGenre.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -143,6 +145,12 @@ fun YorumlarApp(
     val isLoadingSeriesDetail by viewModel.isLoadingSeriesDetail.collectAsStateWithLifecycle()
     val selectedSeasonNumber by viewModel.selectedSeasonNumber.collectAsStateWithLifecycle()
     val selectedEpisode by viewModel.selectedEpisode.collectAsStateWithLifecycle()
+    val similarTitles by viewModel.similarTitles.collectAsStateWithLifecycle()
+    val isLoadingSimilar by viewModel.isLoadingSimilar.collectAsStateWithLifecycle()
+    val selectedPerson by viewModel.selectedPerson.collectAsStateWithLifecycle()
+    val personFilmography by viewModel.personFilmography.collectAsStateWithLifecycle()
+    val isLoadingPersonFilmography by viewModel.isLoadingPersonFilmography.collectAsStateWithLifecycle()
+    val hasPreviousSeriesDetail by viewModel.hasPreviousSeriesDetail.collectAsStateWithLifecycle()
     val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
     val siteRegistryState by viewModel.siteRegistryState.collectAsStateWithLifecycle()
 
@@ -180,7 +188,7 @@ fun YorumlarApp(
 
     var showCustomLinkSheet by remember { mutableStateOf(false) }
     var showCompareSheet by remember { mutableStateOf(false) }
-    var settingsInitialSection by remember { mutableStateOf("SOURCES") }
+    var settingsInitialSection by remember { mutableStateOf("GENERAL") }
     var settingsSectionNonce by remember { mutableStateOf(0) }
 
     CompositionLocalProvider(LocalAppStrings provides localizedStrings) {
@@ -249,7 +257,7 @@ fun YorumlarApp(
 
                 val handleNavClick: (String) -> Unit = { route ->
                     if (route == ROUTE_SETTINGS && currentRoute != ROUTE_SETTINGS) {
-                        settingsInitialSection = "SOURCES"
+                        settingsInitialSection = "GENERAL"
                         settingsSectionNonce++
                     }
                     navigateTo(route)
@@ -381,7 +389,8 @@ fun YorumlarApp(
                                     onDismissHeaderCycleHint = viewModel::markHeaderCycleHintSeen,
                                     isRepairingDomains = isCheckingDomains,
                                     onRepairFailingDomains = viewModel::repairFailingDomains,
-                                    onVerifyAllCloudflareTasks = viewModel::startVerificationTasksForPending
+                                    onVerifyAllCloudflareTasks = viewModel::startVerificationTasksForPending,
+                                    onAutoTranslateBatch = viewModel::autoTranslateBatchToTurkish
                                 )
                             }
 
@@ -422,6 +431,8 @@ fun YorumlarApp(
                                     headerTitleOnRight = preferences.headerTitleOnRight,
                                     hasSeenHeaderCycleHint = preferences.hasSeenHeaderCycleHint,
                                     onDismissHeaderCycleHint = viewModel::markHeaderCycleHintSeen,
+                                    selectedGenreKey = selectedDiscoverGenre,
+                                    genreJumpNonce = discoverGenreJumpNonce,
                                     genreCatalogItems = genreCatalogItems,
                                     isLoadingGenre = isLoadingGenre,
                                     onSelectGenre = viewModel::loadDiscoverGenre
@@ -466,7 +477,8 @@ fun YorumlarApp(
                                         viewModel.syncSharedCommentsNow()
                                         viewModel.scanWeeklyLibraryDigest()
                                     },
-                                    isSyncingSavedComments = cloudSyncState.isSyncing
+                                    isSyncingSavedComments = cloudSyncState.isSyncing,
+                                    onAutoTranslateBatch = viewModel::autoTranslateBatchToTurkish
                                 )
                             }
 
@@ -489,7 +501,11 @@ fun YorumlarApp(
                                     pendingCloudflareTasks = pendingCfTasks,
                                     lastScanReports = lastScanReports,
                                     isRepairingDomains = isCheckingDomains,
-                                    onBack = { navController.popBackStack() },
+                                    onBack = {
+                                        if (!viewModel.popSeriesDetail()) {
+                                            navController.popBackStack()
+                                        }
+                                    },
                                     onToggleLibrary = { media ->
                                         if (media.id in trackedIds) {
                                             viewModel.removeFromLibrary(media.id)
@@ -510,7 +526,22 @@ fun YorumlarApp(
                                     onTranslateComment = viewModel::translateCommentToTurkish,
                                     onSolveCloudflareTask = viewModel::openCloudflareTask,
                                     onRepairFailingDomains = viewModel::repairFailingDomains,
-                                    onVerifyAllCloudflareTasks = viewModel::startVerificationTasksForPending
+                                    onVerifyAllCloudflareTasks = viewModel::startVerificationTasksForPending,
+                                    onGenreClick = { genreKey ->
+                                        viewModel.openDiscoverWithGenre(genreKey)
+                                        navigateTo(ROUTE_DISCOVER)
+                                    },
+                                    trackedIds = trackedIds,
+                                    similarTitles = similarTitles,
+                                    isLoadingSimilar = isLoadingSimilar,
+                                    selectedPerson = selectedPerson,
+                                    personFilmography = personFilmography,
+                                    isLoadingPersonFilmography = isLoadingPersonFilmography,
+                                    hasPreviousDetail = hasPreviousSeriesDetail,
+                                    onPersonClick = viewModel::explorePerson,
+                                    onDismissPersonSheet = viewModel::dismissPersonSheet,
+                                    onOpenRelatedMedia = viewModel::openRelatedSeries,
+                                    onAutoTranslateBatch = viewModel::autoTranslateBatchToTurkish
                                 )
                             }
 
@@ -556,7 +587,8 @@ fun YorumlarApp(
                                     onTranslateComment = viewModel::translateCommentToTurkish,
                                     onSolveCloudflareTask = viewModel::openCloudflareTask,
                                     onRepairFailingDomains = viewModel::repairFailingDomains,
-                                    onVerifyAllCloudflareTasks = viewModel::startVerificationTasksForPending
+                                    onVerifyAllCloudflareTasks = viewModel::startVerificationTasksForPending,
+                                    onAutoTranslateBatch = viewModel::autoTranslateBatchToTurkish
                                 )
                             }
 

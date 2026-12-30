@@ -2,6 +2,7 @@ package com.example.ui.viewmodel
 
 import android.util.Log
 import com.example.data.ai.SentimentAnalyzerService
+import com.example.data.cloud.withCanonicalFields
 import com.example.data.local.AggregatedCommentEntity
 import com.example.data.local.CommentDao
 import com.example.data.local.MediaItemEntity
@@ -229,7 +230,8 @@ internal class CommentSyncController(
                                     tmdbApiKey = prefs.tmdbApiKey,
                                     imdbId = seed.imdbId,
                                     existingCommentIds = existingIds,
-                                    existingCommentFingerprints = existingFingerprints
+                                    existingCommentFingerprints = existingFingerprints,
+                                    allowHeadlessWebView = !isAutoSeed
                                 )
                                 res.comments
                                     .filterNot { c ->
@@ -245,7 +247,7 @@ internal class CommentSyncController(
                 }
 
                 if (collected.isNotEmpty()) {
-                    val shuffled = collected.shuffled()
+                    val shuffled = collected.shuffled().map { it.withCanonicalFields() }
                     commentDao.insertIgnore(shuffled)
                     onUploadScrapedComments(shuffled, null)
                     if (prefs.language == AppLanguage.TR) {
@@ -309,8 +311,9 @@ internal class CommentSyncController(
                 }
                 val isTr = prefs.language == AppLanguage.TR
                 if (collected.isNotEmpty()) {
-                    commentDao.insertIgnore(collected)
-                    if (isTr) autoTranslateBatchToTurkish(collected)
+                    val canonicalCollected = collected.map { it.withCanonicalFields() }
+                    commentDao.insertIgnore(canonicalCollected)
+                    if (isTr) autoTranslateBatchToTurkish(canonicalCollected)
                     setStatusMessage(
                         if (isTr) "Kitaplığından ${collected.size} yeni yorum getirildi"
                         else "Fetched ${collected.size} fresh reviews for your Library"
@@ -335,9 +338,14 @@ internal class CommentSyncController(
         if (preferences.value.language != AppLanguage.TR) return
         val pending = comments
             .filter {
+                val isAlreadyTurkish = if (it.languageCode.isNotBlank()) {
+                    it.languageCode.equals("tr", ignoreCase = true)
+                } else {
+                    sentimentAnalyzer.looksTurkish(it.content)
+                }
                 it.translatedContentTr.isBlank() &&
                     it.id !in _translatingCommentIds.value &&
-                    !sentimentAnalyzer.looksTurkish(it.content)
+                    !isAlreadyTurkish
             }
             .distinctBy { it.id }
             .take(16)
@@ -582,10 +590,11 @@ internal class CommentSyncController(
                 }
 
                 if (newComments.isNotEmpty()) {
-                    commentDao.insertIgnore(newComments)
-                    onUploadScrapedComments(newComments, imdbId)
-                    if (prefs.language == AppLanguage.TR) autoTranslateBatchToTurkish(newComments)
-                    runSentimentForBatch(newComments, title, normalizedEpisode)
+                    val canonicalNew = newComments.map { it.withCanonicalFields() }
+                    commentDao.insertIgnore(canonicalNew)
+                    onUploadScrapedComments(canonicalNew, imdbId)
+                    if (prefs.language == AppLanguage.TR) autoTranslateBatchToTurkish(canonicalNew)
+                    runSentimentForBatch(canonicalNew, title, normalizedEpisode)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -638,10 +647,11 @@ internal class CommentSyncController(
                 )
 
                 if (result.comments.isNotEmpty()) {
-                    commentDao.insertIgnore(result.comments)
-                    onUploadScrapedComments(result.comments, null)
-                    if (preferences.value.language == AppLanguage.TR) autoTranslateBatchToTurkish(result.comments)
-                    runSentimentForBatch(result.comments, resolvedTitle, episode.ifBlank { "Genel" })
+                    val canonicalCustom = result.comments.map { it.withCanonicalFields() }
+                    commentDao.insertIgnore(canonicalCustom)
+                    onUploadScrapedComments(canonicalCustom, null)
+                    if (preferences.value.language == AppLanguage.TR) autoTranslateBatchToTurkish(canonicalCustom)
+                    runSentimentForBatch(canonicalCustom, resolvedTitle, episode.ifBlank { "Genel" })
                 }
                 if (result.cloudflareTasks.isNotEmpty()) {
                     _pendingCloudflareTasks.value = result.cloudflareTasks
@@ -843,12 +853,13 @@ internal class CommentSyncController(
             } else emptyList()
 
             if (directComments.isNotEmpty()) {
-                commentDao.insertIgnore(directComments)
-                runSentimentForBatch(directComments, mediaTitle, epLabel)
+                val canonicalDirect = directComments.map { it.withCanonicalFields() }
+                commentDao.insertIgnore(canonicalDirect)
+                runSentimentForBatch(canonicalDirect, mediaTitle, epLabel)
                 val isTr = preferences.value.language == AppLanguage.TR
                 setStatusMessage(
-                    if (isTr) "${task.targetName} doğrulandı ve etkinleştirildi • ${directComments.size} yorum alındı"
-                    else "${task.targetName} verified & enabled • ${directComments.size} comments captured"
+                    if (isTr) "${task.targetName} doğrulandı ve etkinleştirildi • ${canonicalDirect.size} yorum alındı"
+                    else "${task.targetName} verified & enabled • ${canonicalDirect.size} comments captured"
                 )
             } else if (_searchQuery.value.isNotBlank() && match != null) {
                 val prefs = prefsRepo.preferences.first()
@@ -861,8 +872,9 @@ internal class CommentSyncController(
                     imdbId = lastScanImdbId
                 )
                 if (res.comments.isNotEmpty()) {
-                    commentDao.insertIgnore(res.comments)
-                    runSentimentForBatch(res.comments, _searchQuery.value, epLabel)
+                    val canonicalRes = res.comments.map { it.withCanonicalFields() }
+                    commentDao.insertIgnore(canonicalRes)
+                    runSentimentForBatch(canonicalRes, _searchQuery.value, epLabel)
                 }
             }
         }

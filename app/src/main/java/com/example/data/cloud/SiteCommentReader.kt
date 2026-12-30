@@ -45,7 +45,9 @@ data class ParsedSiteComment(
     val sentimentLabel: String,
     val moodTag: String,
     val commentUrl: String,
-    val extraMetadata: Map<String, String>
+    val extraMetadata: Map<String, String>,
+    val episodeKey: String = "all",
+    val fingerprint: String = ""
 ) {
     fun toAggregatedCommentEntity(): AggregatedCommentEntity {
         val mergedMeta = linkedMapOf<String, String>().apply {
@@ -85,7 +87,14 @@ data class ParsedSiteComment(
             likesCount = likesCount,
             repliesCount = repliesCount,
             userRating = normalizedRatingTen,
-            siteMetaJson = SiteSchemaIds.encodeMetaJson(mergedMeta)
+            siteMetaJson = SiteSchemaIds.encodeMetaJson(mergedMeta),
+            episodeKey = episodeKey.ifBlank { SiteSchemaIds.normalizeEpisodeKey(episodeLabel) },
+            fingerprint = fingerprint.ifBlank {
+                SiteSchemaIds.computeContentFingerprint(siteId, displayAuthor, bodyText)
+            },
+            languageCode = languageCode.orEmpty().ifBlank {
+                SiteSchemaIds.detectLanguageCode(bodyText, mergedMeta["lang"], siteId)
+            }
         )
     }
 }
@@ -432,6 +441,16 @@ object SiteCommentReader {
             else -> System.currentTimeMillis()
         }
         val formattedDate = SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(effectiveTs))
+        val resolvedEpisodeLabel = r.episodeLabel.ifBlank { "Genel" }
+        val resolvedEpisodeKey = r.siteSpecificFields["epKey"]?.takeIf { it.isNotBlank() }
+            ?: SiteSchemaIds.normalizeEpisodeKey(resolvedEpisodeLabel)
+        val resolvedLang = SiteSchemaIds.detectLanguageCode(
+            content = r.bodyText,
+            explicitLang = languageCode,
+            siteId = siteId
+        )
+        val resolvedFp = r.siteSpecificFields["fp"]?.takeIf { it.isNotBlank() }
+            ?: SiteSchemaIds.computeContentFingerprint(siteId, username, r.bodyText)
         return ParsedSiteComment(
             id = r.id,
             siteId = siteId,
@@ -441,7 +460,7 @@ object SiteCommentReader {
             mediaKey = r.mediaKey,
             mediaTitle = r.mediaTitle,
             imdbId = r.imdbId.takeIf { it.isNotBlank() },
-            episodeLabel = r.episodeLabel.ifBlank { "Genel" },
+            episodeLabel = resolvedEpisodeLabel,
             username = username.ifBlank { "Anonim" },
             authorProfileUrl = authorProfileUrl?.takeIf { it.isNotBlank() },
             subredditOrCommunity = subredditOrCommunity?.takeIf { it.isNotBlank() },
@@ -460,11 +479,13 @@ object SiteCommentReader {
             isRewatch = isRewatch,
             isVerifiedWatch = isVerifiedWatch,
             watchedDate = watchedDate?.takeIf { it.isNotBlank() },
-            languageCode = languageCode?.takeIf { it.isNotBlank() },
+            languageCode = resolvedLang,
             sentimentLabel = r.sentimentLabel,
             moodTag = r.moodTag,
             commentUrl = commentUrl,
-            extraMetadata = r.siteSpecificFields
+            extraMetadata = r.siteSpecificFields,
+            episodeKey = resolvedEpisodeKey,
+            fingerprint = resolvedFp
         )
     }
 

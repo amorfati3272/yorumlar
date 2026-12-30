@@ -47,6 +47,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -70,6 +71,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -340,10 +342,7 @@ fun EditorialCycleTitle(
     titleTestTag: String? = null
 ) {
     val haptic = LocalHapticFeedback.current
-    val mainSize = if (compact) 19.sp else 24.sp
-    val modSize = if (compact) 12.5.sp else 13.5.sp
-    val modBottomPad = if (compact) 2.dp else 3.dp
-    val minRowHeight = if (compact) 48.dp else 52.dp
+    val minRowHeight = if (compact) 48.dp else 58.dp
 
     val baseColumnModifier = Modifier
         .defaultMinSize(minHeight = minRowHeight)
@@ -389,99 +388,38 @@ fun EditorialCycleTitle(
                 },
                 label = "editorial_cycle_title"
             ) { (_, modText, titleText) ->
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = if (alignRight) Arrangement.End else Arrangement.Start
+                Column(
+                    horizontalAlignment = if (alignRight) Alignment.End else Alignment.Start,
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 0.dp else 1.dp)
                 ) {
-                    if (alignRight) {
-                        if (modText.isNotBlank()) {
-                            Column(
-                                horizontalAlignment = Alignment.End,
-                                modifier = Modifier
-                                    .weight(1f, fill = false)
-                                    .padding(end = 5.dp, bottom = modBottomPad)
-                            ) {
-                                Text(
-                                    text = modText,
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = modSize,
-                                        letterSpacing = (-0.2).sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (onClick != null && !compact) {
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .width(22.dp)
-                                            .height(2.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f))
-                                    )
-                                }
-                            }
-                        }
+                    if (modText.isNotBlank()) {
                         Text(
-                            text = titleText,
-                            style = MaterialTheme.typography.headlineMedium.copy(
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = mainSize,
-                                letterSpacing = (-0.6).sp
+                            text = modText,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = if (compact) 12.sp else 14.sp,
+                                letterSpacing = 0.1.sp,
+                                lineHeight = if (compact) 14.sp else 17.sp
                             ),
-                            color = MaterialTheme.colorScheme.onBackground,
+                            color = MaterialTheme.colorScheme.secondary,
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
-                    } else {
-                        Text(
-                            text = titleText,
-                            style = MaterialTheme.typography.headlineMedium.copy(
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = mainSize,
-                                letterSpacing = (-0.6).sp
-                            ),
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (modText.isNotBlank()) {
-                            Column(
-                                horizontalAlignment = Alignment.Start,
-                                modifier = Modifier
-                                    .weight(1f, fill = false)
-                                    .padding(start = 7.dp, bottom = modBottomPad)
-                            ) {
-                                Text(
-                                    text = modText,
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = modSize,
-                                        letterSpacing = (-0.2).sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (onClick != null && !compact) {
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .width(22.dp)
-                                            .height(2.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f))
-                                    )
-                                }
-                            }
-                        }
                     }
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = if (compact) 21.sp else 28.sp,
+                            letterSpacing = (-0.6).sp,
+                            lineHeight = if (compact) 24.sp else 32.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
             if (!subtitle.isNullOrBlank()) {
@@ -618,6 +556,149 @@ fun CinemaWaveIndicator(
                     .clip(CircleShape)
                     .background(color)
             )
+        }
+    }
+}
+
+enum class EditorialChipTone {
+    SECONDARY, // signature header amber/gold
+    PRIMARY,   // periwinkle accent (used for sort / structural filters)
+    TERTIARY   // teal accent (used for discovery / toggle filters)
+}
+
+/**
+ * Unified borderless editorial chip matching our masthead & section header aesthetic:
+ * crisp 12.dp rounded corners, animated leading accent bar, subtle tinted fill,
+ * enlarged selected typography, haptic feedback, and a full 48.dp minimum touch target.
+ */
+@Composable
+fun EditorialChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
+    tone: EditorialChipTone = EditorialChipTone.SECONDARY,
+    compact: Boolean = false,
+    enabled: Boolean = true
+) {
+    val haptic = LocalHapticFeedback.current
+    val accent = when (tone) {
+        EditorialChipTone.PRIMARY -> MaterialTheme.colorScheme.primary
+        EditorialChipTone.TERTIARY -> MaterialTheme.colorScheme.tertiary
+        EditorialChipTone.SECONDARY -> MaterialTheme.colorScheme.secondary
+    }
+    val selectedTextColor = when (tone) {
+        EditorialChipTone.PRIMARY -> MaterialTheme.colorScheme.onPrimaryContainer
+        EditorialChipTone.TERTIARY -> MaterialTheme.colorScheme.onBackground
+        EditorialChipTone.SECONDARY -> MaterialTheme.colorScheme.onSecondaryContainer
+    }
+    val labelColor by animateColorAsState(
+        targetValue = if (selected) selectedTextColor else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "editorial_chip_label"
+    )
+    val bgFill by animateColorAsState(
+        targetValue = if (selected) {
+            when (tone) {
+                EditorialChipTone.PRIMARY -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f)
+                EditorialChipTone.TERTIARY -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.22f)
+                EditorialChipTone.SECONDARY -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.90f)
+            }
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.62f)
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "editorial_chip_bg"
+    )
+    val targetFontSp = when {
+        compact && selected -> 13f
+        compact -> 12f
+        selected -> 14.5f
+        else -> 13f
+    }
+    val animatedFontSp by animateFloatAsState(
+        targetValue = targetFontSp,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "editorial_chip_font"
+    )
+
+    val chipShape = RoundedCornerShape(12.dp)
+    val visualHeight = if (compact) 34.dp else 38.dp
+    val hPad = if (compact) 11.dp else 13.dp
+
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(chipShape)
+            .clickable(
+                enabled = enabled,
+                role = Role.Tab,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+            )
+            .semantics { this.selected = selected },
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = chipShape,
+            color = bgFill,
+            modifier = Modifier.height(visualHeight)
+        ) {
+            Row(
+                modifier = Modifier
+                    .background(
+                        if (selected) {
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    accent.copy(alpha = 0.16f),
+                                    Color.Transparent
+                                )
+                            )
+                        } else {
+                            Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                        }
+                    )
+                    .padding(horizontal = hPad),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AnimatedVisibility(
+                    visible = selected && leadingIcon == null,
+                    enter = fadeIn() + androidx.compose.animation.expandHorizontally(),
+                    exit = fadeOut() + androidx.compose.animation.shrinkHorizontally()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(if (compact) 12.dp else 14.dp)
+                            .clip(CircleShape)
+                            .background(accent)
+                    )
+                }
+                if (leadingIcon != null) {
+                    Icon(
+                        imageVector = leadingIcon,
+                        contentDescription = null,
+                        tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(if (compact) 14.dp else 16.dp)
+                    )
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = animatedFontSp.sp,
+                        letterSpacing = (-0.1).sp
+                    ),
+                    color = labelColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

@@ -341,76 +341,81 @@ internal fun SeriesCommunityConsensusCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Text(
-                        text = strings.aiConsensusTitle,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh
-                ) {
-                    Text(
-                        text = "${posCount}+ • ${neuCount}~ • ${negCount}-",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.secondary,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
+                Icon(
+                    imageVector = Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(17.dp)
+                )
+                Text(
+                    text = strings.aiConsensusTitle,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (comments.isNotEmpty() && total > 0) {
+                    val pct = ((posCount * 100f) / total).toInt()
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = SentimentPositive.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "%$pct",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = SentimentPositive,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                 }
             }
 
             if (comments.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(7.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                ) {
-                    if (posCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .weight(posCount.toFloat() / total)
-                                .fillMaxHeight()
-                                .background(SentimentPositive)
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    ) {
+                        if (posCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(posCount.toFloat() / total)
+                                    .fillMaxHeight()
+                                    .background(SentimentPositive)
+                            )
+                        }
+                        if (neuCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(neuCount.toFloat() / total)
+                                    .fillMaxHeight()
+                                    .background(SentimentNeutral)
+                            )
+                        }
+                        if (negCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(negCount.toFloat() / total)
+                                    .fillMaxHeight()
+                                    .background(SentimentNegative)
+                            )
+                        }
                     }
-                    if (neuCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .weight(neuCount.toFloat() / total)
-                                .fillMaxHeight()
-                                .background(SentimentNeutral)
-                        )
-                    }
-                    if (negCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .weight(negCount.toFloat() / total)
-                                .fillMaxHeight()
-                                .background(SentimentNegative)
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SentimentLegendDot(color = SentimentPositive, label = "${posCount} ${strings.positive}")
+                        SentimentLegendDot(color = SentimentNeutral, label = "${neuCount} ${strings.neutral}")
+                        SentimentLegendDot(color = SentimentNegative, label = "${negCount} ${strings.negative}")
                     }
                 }
 
@@ -423,16 +428,31 @@ internal fun SeriesCommunityConsensusCard(
 
             when (aiState) {
                 is AiAnalysisUiState.Loading -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        CinemaWaveIndicator(compact = true)
-                        Text(
-                            text = strings.analyzingSentiment,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.secondary
+                    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        com.example.ui.components.ShimmerBox(
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth(0.92f)
+                                .height(10.dp)
                         )
+                        com.example.ui.components.ShimmerBox(
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth(0.76f)
+                                .height(10.dp)
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(top = 2.dp)
+                        ) {
+                            CinemaWaveIndicator(compact = true)
+                            Text(
+                                text = strings.analyzingSentiment,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
                     }
                 }
                 is AiAnalysisUiState.Success -> {

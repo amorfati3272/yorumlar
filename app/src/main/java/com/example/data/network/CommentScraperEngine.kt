@@ -19,6 +19,13 @@ import java.net.URLEncoder
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.currentCoroutineContext
+
+private class HeadlessWebViewPolicy(val allowed: Boolean) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<HeadlessWebViewPolicy>
+}
 
 class CommentScraperEngine {
     private val client = CloudflareCookieStore.okHttpClient
@@ -46,8 +53,9 @@ class CommentScraperEngine {
         mediaType: String? = null,
         existingCommentIds: Set<String> = emptySet(),
         existingCommentFingerprints: Set<String> = emptySet(),
+        allowHeadlessWebView: Boolean = true,
         onSourceCompleted: ((completed: Int, total: Int, foundSoFar: Int) -> Unit)? = null
-    ): ScrapeBatchResult = withContext(Dispatchers.IO) {
+    ): ScrapeBatchResult = withContext(Dispatchers.IO + HeadlessWebViewPolicy(allowHeadlessWebView)) {
         val enabledTargets = targets.filter { it.isEnabled && isTargetCompatibleWithMediaType(it, mediaType) }
         if (enabledTargets.isEmpty()) {
             return@withContext ScrapeBatchResult(emptyList(), emptyList(), 0, emptyList(), emptyList())
@@ -79,8 +87,8 @@ class CommentScraperEngine {
         )
         val orderedTargets = enabledTargets.sortedByDescending { if (it.id in fastAdapterIds) 1 else 0 }
         val concurrencyGate = Semaphore(permits = 10)
-        val unverifiedCfWebViewBudget = AtomicInteger(5)
-        val jsRenderWebViewBudget = AtomicInteger(8)
+        val unverifiedCfWebViewBudget = AtomicInteger(if (allowHeadlessWebView) 5 else 0)
+        val jsRenderWebViewBudget = AtomicInteger(if (allowHeadlessWebView) 8 else 0)
         val completedCount = AtomicInteger(0)
         val foundCount = AtomicInteger(0)
         val liveSeenKeys = Collections.synchronizedSet(HashSet<String>())
@@ -95,9 +103,11 @@ class CommentScraperEngine {
                             target.status.equals("CLOUDFLARE", ignoreCase = true)
                         val hasVerifiedCookie = target.hasValidCfCookie ||
                             CloudflareCookieStore.hasClearanceCookie(target.activeDomain)
-                        val allowWebViewFallback = !isCfMarked ||
-                            hasVerifiedCookie ||
-                            unverifiedCfWebViewBudget.getAndDecrement() > 0
+                        val allowWebViewFallback = allowHeadlessWebView && (
+                            !isCfMarked ||
+                                hasVerifiedCookie ||
+                                unverifiedCfWebViewBudget.getAndDecrement() > 0
+                            )
                         val timeoutMs = when {
                             target.id in fastAdapterIds -> 16_000L
                             allowWebViewFallback && isCfMarked -> 22_000L
@@ -1564,8 +1574,10 @@ class CommentScraperEngine {
             FetchOutcome.Failure(e.localizedMessage ?: "Network error")
         }
 
+        val allowedByContext = currentCoroutineContext()[HeadlessWebViewPolicy]?.allowed ?: true
         if (okOutcome is FetchOutcome.CloudflareRequired &&
             allowWebViewFallback &&
+            allowedByContext &&
             WebViewHtmlFetcher.isAvailable()
         ) {
             when (val wv = WebViewHtmlFetcher.fetchHtml(okOutcome.url)) {

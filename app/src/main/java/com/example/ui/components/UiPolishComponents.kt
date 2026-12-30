@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -482,6 +483,13 @@ fun CloudflarePendingStrip(
                         tasks.forEach { cfTask ->
                             AssistChip(
                                 onClick = { onSolveTask(cfTask) },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = AssistChipDefaults.assistChipColors(
+                                    containerColor = StatusCloudflare.copy(alpha = 0.16f),
+                                    labelColor = MaterialTheme.colorScheme.onSurface,
+                                    leadingIconContentColor = StatusCloudflare
+                                ),
+                                border = null,
                                 leadingIcon = {
                                     Icon(
                                         imageVector = Icons.Outlined.Shield,
@@ -490,7 +498,12 @@ fun CloudflarePendingStrip(
                                         modifier = Modifier.size(15.dp)
                                     )
                                 },
-                                label = { Text("${cfTask.targetName} • ${strings.solveCloudflare}") },
+                                label = {
+                                    Text(
+                                        text = "${cfTask.targetName} • ${strings.solveCloudflare}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium)
+                                    )
+                                },
                                 modifier = Modifier.testTag("quick_cf_chip_${cfTask.targetId}")
                             )
                         }
@@ -528,7 +541,7 @@ fun ScanDiagnosticsStrip(
     if (hitReports.isEmpty() && actualErrorReports.isEmpty() && noMatchReports.isEmpty()) return
 
     var showErrors by rememberSaveable(reports.size) {
-        mutableStateOf(hitReports.size <= 2 && actualErrorReports.isNotEmpty())
+        mutableStateOf(false)
     }
 
     val headerText = remember(hitReports.size, actualErrorReports.size, noMatchReports.size, isTurkish) {
@@ -555,26 +568,43 @@ fun ScanDiagnosticsStrip(
             .fillMaxWidth()
             .testTag("scan_diagnostics_strip")
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .defaultMinSize(minHeight = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .clickable { showErrors = !showErrors }
-                    .padding(vertical = 6.dp),
+                    .padding(vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = headerText,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .padding(end = 8.dp)
-                )
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    hitReports.isNotEmpty() -> com.example.ui.theme.SentimentPositive
+                                    actualErrorReports.isNotEmpty() -> com.example.ui.theme.SentimentNegative
+                                    else -> com.example.ui.theme.SentimentNeutral
+                                }
+                            )
+                    )
+                    Text(
+                        text = headerText,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2
+                    )
+                }
                 Icon(
                     imageVector = if (showErrors) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                     contentDescription = if (isTurkish) "Tarama detayları" else "Scan diagnostics",
@@ -586,7 +616,7 @@ fun ScanDiagnosticsStrip(
                 FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = if (showErrors && (actualErrorReports.isNotEmpty() || noMatchReports.isNotEmpty())) 6.dp else 4.dp),
+                        .padding(bottom = if (showErrors && (actualErrorReports.isNotEmpty() || noMatchReports.isNotEmpty())) 6.dp else 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -602,12 +632,23 @@ fun ScanDiagnosticsStrip(
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f)
                         ) {
-                            Text(
-                                text = "${rep.sourceName}: $countBadge",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(com.example.ui.theme.SentimentPositive)
+                                )
+                                Text(
+                                    text = "${rep.sourceName}: $countBadge",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
                         }
                     }
                 }
@@ -624,7 +665,7 @@ fun ScanDiagnosticsStrip(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 6.dp),
+                        .padding(bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FlowRow(
@@ -633,21 +674,39 @@ fun ScanDiagnosticsStrip(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         visibleDetails.forEach { rep ->
+                            val isFailure = isActualDomainFailure(rep.error)
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (isActualDomainFailure(rep.error)) {
+                                color = if (isFailure) {
                                     MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
                                 } else {
                                     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
                                 }
                             ) {
-                                Text(
-                                    text = "${rep.sourceName}: ${formatScanError(rep.error.orEmpty(), isTurkish)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (isFailure) {
+                                                    com.example.ui.theme.SentimentNegative
+                                                } else {
+                                                    com.example.ui.theme.SentimentNeutral
+                                                }
+                                            )
+                                    )
+                                    Text(
+                                        text = "${rep.sourceName}: ${formatScanError(rep.error.orEmpty(), isTurkish)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2
+                                    )
+                                }
                             }
                         }
                     }

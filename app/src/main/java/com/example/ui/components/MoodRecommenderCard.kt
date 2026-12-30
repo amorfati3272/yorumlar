@@ -239,17 +239,12 @@ fun MoodRecommenderCard(
                         "MOVIE" to (if (isTr) "Film" else "Movies")
                     )
                     items(formatOptions) { (key, label) ->
-                        val selected = selectedFormat == key
-                        FilterChip(
-                            selected = selected,
+                        EditorialChip(
+                            label = label,
+                            selected = selectedFormat == key,
                             onClick = { selectedFormat = key },
-                            label = { Text(label, maxLines = 1) },
-                            shape = RoundedCornerShape(50),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                            ),
+                            tone = EditorialChipTone.PRIMARY,
+                            compact = true,
                             modifier = Modifier.testTag("mood_format_$key")
                         )
                     }
@@ -261,36 +256,23 @@ fun MoodRecommenderCard(
                     )
                     items(lengthOptions) { (key, label) ->
                         val selected = selectedLength == key
-                        FilterChip(
+                        EditorialChip(
+                            label = label,
                             selected = selected,
                             onClick = { selectedLength = if (selected) "ANY" else key },
-                            label = { Text(label, maxLines = 1) },
-                            shape = RoundedCornerShape(50),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                            ),
+                            tone = EditorialChipTone.PRIMARY,
+                            compact = true,
                             modifier = Modifier.testTag("mood_length_$key")
                         )
                     }
 
                     item {
-                        FilterChip(
+                        EditorialChip(
+                            label = if (isTr) "Kütüphanede Olmayanlar" else "Not in Library",
                             selected = excludeLibrary,
                             onClick = { excludeLibrary = !excludeLibrary },
-                            label = {
-                                Text(
-                                    text = if (isTr) "Kütüphanede Olmayanlar" else "Not in Library",
-                                    maxLines = 1
-                                )
-                            },
-                            shape = RoundedCornerShape(50),
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                            ),
+                            tone = EditorialChipTone.TERTIARY,
+                            compact = true,
                             modifier = Modifier.testTag("mood_exclude_library_chip")
                         )
                     }
@@ -354,7 +336,8 @@ fun MoodRecommenderCard(
                 ) {
                     item {
                         val isSurprise = activeMoodKey == "SURPRISE"
-                        FilterChip(
+                        EditorialChip(
+                            label = if (isTr) "Beni Şaşırt" else "Surprise Me",
                             selected = isSurprise,
                             onClick = {
                                 triggerMood(
@@ -363,45 +346,16 @@ fun MoodRecommenderCard(
                                     customQuery
                                 )
                             },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.Casino,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = if (isTr) "Beni Şaşırt" else "Surprise Me",
-                                    maxLines = 1,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
-                            ),
+                            leadingIcon = Icons.Outlined.Casino,
                             modifier = Modifier.testTag("mood_surprise_btn")
                         )
                     }
                     items(moods, key = { it.key }) { mood ->
                         val selected = activeMoodKey == mood.key
-                        FilterChip(
+                        EditorialChip(
+                            label = mood.label,
                             selected = selected,
                             onClick = { triggerMood(mood.key, mood.promptContext, customQuery) },
-                            label = {
-                                Text(
-                                    text = mood.label,
-                                    maxLines = 1,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                            ),
                             modifier = Modifier.testTag("mood_chip_${mood.key}")
                         )
                     }

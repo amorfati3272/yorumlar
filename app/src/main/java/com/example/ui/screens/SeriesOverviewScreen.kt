@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.Tv
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,16 +78,22 @@ import com.example.data.local.AggregatedCommentEntity
 import com.example.data.local.MediaItemEntity
 import com.example.data.local.SourceGroups
 import com.example.data.network.CloudflareChallengeTask
+import com.example.data.network.CreditPerson
 import com.example.data.network.SeasonInfo
 import com.example.data.network.SeriesDetailData
 import com.example.data.network.resolveMetahubBackdropUrl
 import com.example.i18n.LocalAppStrings
+import com.example.ui.components.CastAndDirectorSection
 import com.example.ui.components.CinemaEmptyStateCard
 import com.example.ui.components.CloudflarePendingStrip
 import com.example.ui.components.CommentCard
+import com.example.ui.components.EditorialChip
+import com.example.ui.components.EditorialChipTone
 import com.example.ui.components.LiveScanProgressCard
 import com.example.ui.components.MediaAddActionMenu
+import com.example.ui.components.PersonFilmographySheet
 import com.example.ui.components.PosterAsyncImage
+import com.example.ui.components.SimilarTitlesRail
 import com.example.ui.theme.StatusCloudflare
 import com.example.ui.viewmodel.AiAnalysisUiState
 import com.example.ui.viewmodel.ScanProgress
@@ -116,9 +125,24 @@ fun SeriesOverviewScreen(
     onSolveCloudflareTask: (CloudflareChallengeTask) -> Unit,
     onRepairFailingDomains: ((List<String>) -> Unit)? = null,
     onVerifyAllCloudflareTasks: ((List<CloudflareChallengeTask>) -> Unit)? = null,
+    onGenreClick: (String) -> Unit = {},
+    trackedIds: Set<String> = emptySet(),
+    similarTitles: List<MediaItemEntity> = emptyList(),
+    isLoadingSimilar: Boolean = false,
+    selectedPerson: CreditPerson? = null,
+    personFilmography: List<MediaItemEntity> = emptyList(),
+    isLoadingPersonFilmography: Boolean = false,
+    hasPreviousDetail: Boolean = false,
+    onPersonClick: (CreditPerson) -> Unit = {},
+    onDismissPersonSheet: () -> Unit = {},
+    onOpenRelatedMedia: (MediaItemEntity) -> Unit = {},
+    onAutoTranslateBatch: ((List<AggregatedCommentEntity>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
+    BackHandler(enabled = hasPreviousDetail) {
+        onBack()
+    }
     if (detail == null) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
@@ -128,10 +152,17 @@ fun SeriesOverviewScreen(
 
     val media = detail.media
     val isMovie = media.mediaType.equals("MOVIE", ignoreCase = true)
+    val listState = rememberLazyListState()
     var activeTab by rememberSaveable(media.id) { mutableStateOf(if (isMovie) "COMMENTS" else "SEASONS") }
     var selectedGroup by rememberSaveable { mutableStateOf("ALL") }
     var commentSearchQuery by rememberSaveable(media.id) { mutableStateOf("") }
     var selectedTopicKey by rememberSaveable(media.id) { mutableStateOf<String?>(null) }
+    var autoBlurSpoilers by rememberSaveable { mutableStateOf(true) }
+    var compactComments by rememberSaveable { mutableStateOf(true) }
+
+    LaunchedEffect(media.id) {
+        listState.scrollToItem(0)
+    }
 
     LaunchedEffect(isMovie) {
         if (isMovie && activeTab == "SEASONS") {
@@ -169,6 +200,16 @@ fun SeriesOverviewScreen(
         }
     }
 
+    val isTurkishLocale = strings.navDiscover == "Keşfet"
+    val batchTranslateKey = remember(filteredComments) {
+        filteredComments.take(16).joinToString(",") { it.id }
+    }
+    LaunchedEffect(batchTranslateKey, isTurkishLocale) {
+        if (isTurkishLocale && filteredComments.isNotEmpty()) {
+            onAutoTranslateBatch?.invoke(filteredComments)
+        }
+    }
+
     val commentsCountBySeason = remember(seriesComments) {
         val regex = Regex("(?i)s0*(\\d{1,2})e\\d+")
         seriesComments.mapNotNull { c ->
@@ -181,6 +222,7 @@ fun SeriesOverviewScreen(
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .widthIn(max = 800.dp)
                 .fillMaxSize()
@@ -226,16 +268,17 @@ fun SeriesOverviewScreen(
                                 .blur(14.dp)
                         )
                     }
-                    // Subtle side & top/bottom cinematic scrim for crisp readability
+                    // Stronger cinematic scrim for crisp title readability over busy backdrop text
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    0.0f to Color.Black.copy(alpha = 0.64f),
-                                    0.30f to Color.Black.copy(alpha = 0.34f),
-                                    0.56f to MaterialTheme.colorScheme.background.copy(alpha = 0.90f),
-                                    0.86f to MaterialTheme.colorScheme.background
+                                    0.0f to Color.Black.copy(alpha = 0.68f),
+                                    0.28f to Color.Black.copy(alpha = 0.42f),
+                                    0.50f to MaterialTheme.colorScheme.background.copy(alpha = 0.88f),
+                                    0.74f to MaterialTheme.colorScheme.background.copy(alpha = 0.98f),
+                                    1.0f to MaterialTheme.colorScheme.background
                                 )
                             )
                     )
@@ -245,9 +288,9 @@ fun SeriesOverviewScreen(
                             .background(
                                 Brush.horizontalGradient(
                                     colors = listOf(
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
-                                        Color.Transparent,
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.32f)
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.62f),
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.14f),
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.42f)
                                     )
                                 )
                             )
@@ -344,16 +387,35 @@ fun SeriesOverviewScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
 
-                            if (media.genresCsv.isNotBlank()) {
-                                Text(
-                                    text = media.genresCsv,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+            // Clickable Genre Chips Row
+            val parsedGenres = media.genresCsv
+                .split(",", "/", "•", "|")
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinctBy { it.lowercase() }
+            if (parsedGenres.isNotEmpty()) {
+                item(key = "series_genre_chips") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(parsedGenres, key = { it.lowercase() }) { rawGenre ->
+                            val chipLabel = localizeGenreLabel(rawGenre, isTurkishUi)
+                            EditorialChip(
+                                label = chipLabel,
+                                selected = false,
+                                onClick = { onGenreClick(resolveDiscoverGenreKey(rawGenre)) },
+                                compact = true,
+                                modifier = Modifier.testTag(
+                                    "series_genre_chip_${rawGenre.lowercase().replace(" ", "_")}"
                                 )
-                            }
+                            )
                         }
                     }
                 }
@@ -413,6 +475,18 @@ fun SeriesOverviewScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // Cast & Director Strip (tap to explore filmography)
+            if (detail.directors.isNotEmpty() || detail.cast.isNotEmpty()) {
+                item(key = "series_cast_director_${media.id}") {
+                    CastAndDirectorSection(
+                        directors = detail.directors,
+                        cast = detail.cast,
+                        isTurkish = isTurkishUi,
+                        onPersonClick = onPersonClick
+                    )
                 }
             }
 
@@ -692,21 +766,25 @@ fun SeriesOverviewScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 item(key = "topic_all") {
-                                    FilterChip(
+                                    EditorialChip(
+                                        label = strings.seriesTopicsAll,
                                         selected = selectedTopicKey == null,
                                         onClick = { selectedTopicKey = null },
-                                        label = { Text(strings.seriesTopicsAll, maxLines = 1) },
+                                        tone = EditorialChipTone.PRIMARY,
+                                        compact = true,
                                         modifier = Modifier.testTag("series_topic_chip_all")
                                     )
                                 }
                                 items(extractedTopics, key = { it.key }) { topic ->
                                     val isSelected = selectedTopicKey == topic.key
-                                    FilterChip(
+                                    EditorialChip(
+                                        label = "${topic.label} (${topic.count})",
                                         selected = isSelected,
                                         onClick = {
                                             selectedTopicKey = if (isSelected) null else topic.key
                                         },
-                                        label = { Text("${topic.label} (${topic.count})", maxLines = 1) },
+                                        tone = EditorialChipTone.PRIMARY,
+                                        compact = true,
                                         modifier = Modifier.testTag("series_topic_chip_${topic.key}")
                                     )
                                 }
@@ -715,7 +793,7 @@ fun SeriesOverviewScreen(
                     }
                 }
 
-                // Category filter pills
+                // Category filter pills + Spoiler Shield & Compact toggles
                 item {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
@@ -728,10 +806,31 @@ fun SeriesOverviewScreen(
                             SourceGroups.CUSTOM to strings.groupCustom
                         )
                         items(tabs) { (key, label) ->
-                            FilterChip(
+                            EditorialChip(
+                                label = label,
                                 selected = selectedGroup == key,
-                                onClick = { selectedGroup = key },
-                                label = { Text(label, maxLines = 1) }
+                                onClick = { selectedGroup = key }
+                            )
+                        }
+                        item(key = "series_spoiler_shield") {
+                            EditorialChip(
+                                label = if (isTurkishUi) "Spoiler Kalkanı" else "Spoiler Shield",
+                                selected = autoBlurSpoilers,
+                                onClick = { autoBlurSpoilers = !autoBlurSpoilers },
+                                leadingIcon = Icons.Outlined.VisibilityOff,
+                                tone = EditorialChipTone.SECONDARY,
+                                compact = true,
+                                modifier = Modifier.testTag("series_spoiler_shield_chip")
+                            )
+                        }
+                        item(key = "series_compact_toggle") {
+                            EditorialChip(
+                                label = if (isTurkishUi) "Kompakt" else "Compact",
+                                selected = compactComments,
+                                onClick = { compactComments = !compactComments },
+                                tone = EditorialChipTone.TERTIARY,
+                                compact = true,
+                                modifier = Modifier.testTag("series_compact_toggle_chip")
                             )
                         }
                     }
@@ -752,6 +851,8 @@ fun SeriesOverviewScreen(
                             CommentCard(
                                 comment = comment,
                                 isTranslating = comment.id in translatingCommentIds,
+                                autoBlurSpoilers = autoBlurSpoilers,
+                                compact = compactComments,
                                 onToggleFavorite = onToggleFavorite,
                                 onTranslateComment = onTranslateComment
                             )
@@ -759,6 +860,35 @@ fun SeriesOverviewScreen(
                     }
                 }
             }
+
+            // Similar Movies / Shows Rail
+            if (isLoadingSimilar || similarTitles.isNotEmpty()) {
+                item(key = "series_similar_titles_${media.id}") {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SimilarTitlesRail(
+                        items = similarTitles,
+                        isLoading = isLoadingSimilar,
+                        isTurkish = isTurkishUi,
+                        isMovie = isMovie,
+                        trackedIds = trackedIds,
+                        onOpenMedia = onOpenRelatedMedia
+                    )
+                }
+            }
+        }
+
+        if (selectedPerson != null) {
+            PersonFilmographySheet(
+                person = selectedPerson,
+                items = personFilmography,
+                isLoading = isLoadingPersonFilmography,
+                isTurkish = isTurkishUi,
+                onSelectMedia = { related ->
+                    onDismissPersonSheet()
+                    onOpenRelatedMedia(related)
+                },
+                onDismiss = onDismissPersonSheet
+            )
         }
 
         // Pinned Top Navigation Row (stays accessible across scroll)

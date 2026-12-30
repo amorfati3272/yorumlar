@@ -10,6 +10,7 @@ import com.example.data.network.CommentHtmlParser
 import com.example.data.network.CommentScraperEngine
 import com.example.data.network.ScraperUtils
 import com.example.data.network.WebViewHtmlFetcher
+import com.example.ui.components.SpoilerDetector
 import com.example.ui.components.formatScanError
 import com.example.ui.components.isActualDomainFailure
 import okhttp3.Headers
@@ -495,6 +496,27 @@ class CommentScraperFixTest {
     }
 
     @Test
+    fun webViewCircuitBreakerPausesAfterCrashesAndResetsOnSuccess() {
+        WebViewHtmlFetcher.resetCircuitBreakerForTest()
+        val t0 = 1_000_000L
+        assertFalse(WebViewHtmlFetcher.isCircuitOpen(t0))
+
+        // First crash applies short 10s cooldown
+        WebViewHtmlFetcher.recordRendererCrash(t0)
+        assertTrue(WebViewHtmlFetcher.isCircuitOpen(t0 + 5_000L))
+        assertFalse(WebViewHtmlFetcher.isCircuitOpen(t0 + 11_000L))
+
+        // Second crash within 60s opens longer 90s circuit breaker
+        WebViewHtmlFetcher.recordRendererCrash(t0 + 12_000L)
+        assertTrue(WebViewHtmlFetcher.isCircuitOpen(t0 + 60_000L))
+        assertFalse(WebViewHtmlFetcher.isCircuitOpen(t0 + 105_000L))
+
+        // Success clears the breaker immediately
+        WebViewHtmlFetcher.recordFetchSuccess()
+        assertFalse(WebViewHtmlFetcher.isCircuitOpen(t0 + 13_000L))
+    }
+
+    @Test
     fun commentFingerprintAndNormalizeUrlKeyDeduplicateAcrossMirrorsAndFragments() {
         val base = AggregatedCommentEntity(
             id = "id_1",
@@ -535,5 +557,21 @@ class CommentScraperFixTest {
             ScraperUtils.normalizeUrlKey("https://YabanciDizi.news/dizi/only-murders/"),
             ScraperUtils.normalizeUrlKey("https://yabancidizi.news/dizi/only-murders")
         )
+    }
+
+    @Test
+    fun spoilerDetectorFlagsPlotRevealsAndLeavesNormalReviewsUnblurred() {
+        assertTrue(SpoilerDetector.isLikelySpoiler("Spoiler uyarısı: finalde başrol ölüyor."))
+        assertTrue(SpoilerDetector.isLikelySpoiler("Katilin aslında kardeşi olduğu ortaya çıktı."))
+        assertTrue(SpoilerDetector.isLikelySpoiler("Can't believe he dies at the end of the season finale."))
+        assertTrue(SpoilerDetector.isLikelySpoiler("Huge plot twist when she betrayed the whole team."))
+
+        assertFalse(SpoilerDetector.isLikelySpoiler("Oyunculuk ve sinematografi gerçekten harikaydı, kesinlikle izleyin."))
+        assertFalse(SpoilerDetector.isLikelySpoiler("Great pacing, moody soundtrack, and solid performances throughout."))
+        assertFalse(SpoilerDetector.isLikelySpoiler("Spoiler vermeden söyleyeyim, kesinlikle izlenmeli."))
+
+        val redacted = SpoilerDetector.redactPreviewText("Katil aslında kardeşi çıktı")
+        assertFalse(redacted.contains("Katil"))
+        assertTrue(redacted.contains("•"))
     }
 }

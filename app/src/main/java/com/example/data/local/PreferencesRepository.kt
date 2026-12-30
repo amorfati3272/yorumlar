@@ -63,7 +63,7 @@ class PreferencesRepository(private val context: Context) {
         val HIDDEN_MEDIA_TITLES = stringSetPreferencesKey("hidden_media_titles")
         val ALL_SOURCES_ACTIVATED_V1 = booleanPreferencesKey("all_sources_activated_v1")
         val CATALOGS_TRAKT_LB_V1 = booleanPreferencesKey("catalogs_trakt_lb_v1")
-        val CATALOGS_CINEMETA_DEFAULT_V2 = booleanPreferencesKey("catalogs_cinemeta_default_v2")
+        val CATALOGS_UNIFIED_V3 = booleanPreferencesKey("catalogs_unified_v3")
         val COMMUNITY_TRAKT_LB_ONLY_V2 = booleanPreferencesKey("community_trakt_lb_only_v2")
         val CLOUD_AUTO_SYNC_ENABLED = booleanPreferencesKey("cloud_auto_sync_enabled")
         val HEADER_TITLE_ON_RIGHT = booleanPreferencesKey("header_title_on_right")
@@ -73,8 +73,11 @@ class PreferencesRepository(private val context: Context) {
     val preferences: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
         val langCode = prefs[Keys.LANGUAGE] ?: AppLanguage.TR.code
         val themeName = prefs[Keys.THEME_MODE] ?: ThemeMode.DARK.name
-        val migratedCatalogsV2 = prefs[Keys.CATALOGS_CINEMETA_DEFAULT_V2] ?: false
-        val savedCatalogs = if (migratedCatalogsV2) prefs[Keys.ENABLED_DISCOVER_CATALOGS] else null
+        val migratedUnifiedV3 = prefs[Keys.CATALOGS_UNIFIED_V3] ?: false
+        val savedCatalogs = if (migratedUnifiedV3) {
+            prefs[Keys.ENABLED_DISCOVER_CATALOGS]?.filter { it in DiscoverCatalogRegistry.validIds }?.toSet()
+                ?.takeIf { it.isNotEmpty() }
+        } else null
         UserPreferences(
             language = if (langCode == AppLanguage.EN.code) AppLanguage.EN else AppLanguage.TR,
             themeMode = runCatching { ThemeMode.valueOf(themeName) }.getOrDefault(ThemeMode.DARK),
@@ -145,7 +148,7 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setEnabledDiscoverCatalogs(catalogIds: Set<String>) {
         context.dataStore.edit {
             it[Keys.ENABLED_DISCOVER_CATALOGS] = catalogIds
-            it[Keys.CATALOGS_CINEMETA_DEFAULT_V2] = true
+            it[Keys.CATALOGS_UNIFIED_V3] = true
         }
     }
 

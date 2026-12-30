@@ -30,11 +30,10 @@ import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Star
-import androidx.compose.material3.AssistChip
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -43,9 +42,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +69,8 @@ import com.example.data.network.SourceScanReport
 import com.example.i18n.LocalAppStrings
 import com.example.ui.components.CloudflarePendingStrip
 import com.example.ui.components.CommentCard
+import com.example.ui.components.EditorialChip
+import com.example.ui.components.EditorialChipTone
 import com.example.ui.components.LiveScanProgressCard
 import com.example.ui.components.PosterAsyncImage
 import com.example.ui.theme.SentimentNegative
@@ -99,6 +102,7 @@ fun EpisodeDetailScreen(
     onSolveCloudflareTask: (CloudflareChallengeTask) -> Unit,
     onRepairFailingDomains: ((List<String>) -> Unit)? = null,
     onVerifyAllCloudflareTasks: ((List<CloudflareChallengeTask>) -> Unit)? = null,
+    onAutoTranslateBatch: ((List<AggregatedCommentEntity>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -110,7 +114,10 @@ fun EpisodeDetailScreen(
     }
 
     val media = detail.media
+    val isTr = strings.navDiscover == "Keşfet"
     var selectedGroup by remember { mutableStateOf("ALL") }
+    var compactComments by rememberSaveable { mutableStateOf(true) }
+    var autoBlurSpoilers by rememberSaveable { mutableStateOf(true) }
 
     val orderedEpisodes = remember(detail.episodes) {
         detail.episodes.sortedWith(compareBy<EpisodeInfo> { it.season }.thenBy { it.number })
@@ -131,7 +138,8 @@ fun EpisodeDetailScreen(
                     c.mediaTitle.contains(t, ignoreCase = true) ||
                     t.contains(c.mediaTitle, ignoreCase = true)
             }
-            val epMatch = c.episodeLabel.equals(episode.code, ignoreCase = true) ||
+            val epMatch = c.episodeKey.equals(episode.code, ignoreCase = true) ||
+                c.episodeLabel.equals(episode.code, ignoreCase = true) ||
                 c.episodeLabel.contains(episode.code, ignoreCase = true)
             titleMatch && epMatch
         }
@@ -139,6 +147,15 @@ fun EpisodeDetailScreen(
 
     val filteredComments = remember(episodeComments, selectedGroup) {
         episodeComments.filter { selectedGroup == "ALL" || it.sourceGroup == selectedGroup }
+    }
+
+    val batchTranslateKey = remember(filteredComments) {
+        filteredComments.take(16).joinToString(",") { it.id }
+    }
+    LaunchedEffect(batchTranslateKey, isTr) {
+        if (isTr && filteredComments.isNotEmpty()) {
+            onAutoTranslateBatch?.invoke(filteredComments)
+        }
     }
 
     val posCount = filteredComments.count { it.sentimentLabel == "POSITIVE" }
@@ -571,10 +588,31 @@ fun EpisodeDetailScreen(
                         SourceGroups.CUSTOM to strings.groupCustom
                     )
                     items(tabs) { (key, label) ->
-                        FilterChip(
+                        EditorialChip(
+                            label = label,
                             selected = selectedGroup == key,
-                            onClick = { selectedGroup = key },
-                            label = { Text(label, maxLines = 1) }
+                            onClick = { selectedGroup = key }
+                        )
+                    }
+                    item(key = "episode_spoiler_shield") {
+                        EditorialChip(
+                            label = if (isTr) "Spoiler Kalkanı" else "Spoiler Shield",
+                            selected = autoBlurSpoilers,
+                            onClick = { autoBlurSpoilers = !autoBlurSpoilers },
+                            leadingIcon = Icons.Outlined.VisibilityOff,
+                            tone = EditorialChipTone.SECONDARY,
+                            compact = true,
+                            modifier = Modifier.testTag("episode_spoiler_shield_chip")
+                        )
+                    }
+                    item(key = "episode_compact_toggle") {
+                        EditorialChip(
+                            label = if (isTr) "Kompakt" else "Compact",
+                            selected = compactComments,
+                            onClick = { compactComments = !compactComments },
+                            tone = EditorialChipTone.TERTIARY,
+                            compact = true,
+                            modifier = Modifier.testTag("episode_compact_toggle_chip")
                         )
                     }
                 }
@@ -617,6 +655,8 @@ fun EpisodeDetailScreen(
                         CommentCard(
                             comment = comment,
                             isTranslating = comment.id in translatingCommentIds,
+                            autoBlurSpoilers = autoBlurSpoilers,
+                            compact = compactComments,
                             onToggleFavorite = onToggleFavorite,
                             onTranslateComment = onTranslateComment
                         )

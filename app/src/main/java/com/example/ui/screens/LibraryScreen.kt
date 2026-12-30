@@ -140,6 +140,7 @@ fun LibraryScreen(
     headerTitleOnRight: Boolean = true,
     onRefreshSavedComments: () -> Unit = onRefreshWeeklyDigest,
     isSyncingSavedComments: Boolean = false,
+    onAutoTranslateBatch: ((List<AggregatedCommentEntity>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -151,6 +152,15 @@ fun LibraryScreen(
     val searchFocusRequester = remember { FocusRequester() }
     val isSearchVisible = showSearchBar || query.isNotBlank()
     val savedComments = remember(allComments) { allComments.filter { it.isFavorite } }
+    val isTrLocale = strings.navDiscover == "Keşfet"
+    val savedBatchKey = remember(savedComments) {
+        savedComments.take(16).joinToString(",") { it.id }
+    }
+    LaunchedEffect(savedBatchKey, isTrLocale, activeTab) {
+        if (isTrLocale && activeTab == "SAVED" && savedComments.isNotEmpty()) {
+            onAutoTranslateBatch?.invoke(savedComments)
+        }
+    }
     val mediaGridState = rememberLazyGridState()
     val savedListState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()

@@ -10,6 +10,7 @@ import com.example.data.local.MediaLibraryDao
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.UserPreferences
 import com.example.data.network.AiringTodayItem
+import com.example.data.network.CreditPerson
 import com.example.data.network.DiscoverCatalog
 import com.example.data.network.EpisodeInfo
 import com.example.data.network.MetadataApiService
@@ -47,6 +48,12 @@ internal class MediaDetailController(
     private val _isLoadingDiscover = MutableStateFlow(false)
     val isLoadingDiscover: StateFlow<Boolean> = _isLoadingDiscover.asStateFlow()
 
+    private val _selectedDiscoverGenre = MutableStateFlow("ALL")
+    val selectedDiscoverGenre: StateFlow<String> = _selectedDiscoverGenre.asStateFlow()
+
+    private val _discoverGenreJumpNonce = MutableStateFlow(0)
+    val discoverGenreJumpNonce: StateFlow<Int> = _discoverGenreJumpNonce.asStateFlow()
+
     private val _genreCatalogItems = MutableStateFlow<List<MediaItemEntity>>(emptyList())
     val genreCatalogItems: StateFlow<List<MediaItemEntity>> = _genreCatalogItems.asStateFlow()
 
@@ -77,6 +84,31 @@ internal class MediaDetailController(
     private val _selectedEpisode = MutableStateFlow<EpisodeInfo?>(null)
     val selectedEpisode: StateFlow<EpisodeInfo?> = _selectedEpisode.asStateFlow()
 
+    private val _similarTitles = MutableStateFlow<List<MediaItemEntity>>(emptyList())
+    val similarTitles: StateFlow<List<MediaItemEntity>> = _similarTitles.asStateFlow()
+
+    private val _isLoadingSimilar = MutableStateFlow(false)
+    val isLoadingSimilar: StateFlow<Boolean> = _isLoadingSimilar.asStateFlow()
+
+    private val _selectedPerson = MutableStateFlow<CreditPerson?>(null)
+    val selectedPerson: StateFlow<CreditPerson?> = _selectedPerson.asStateFlow()
+
+    private val _personFilmography = MutableStateFlow<List<MediaItemEntity>>(emptyList())
+    val personFilmography: StateFlow<List<MediaItemEntity>> = _personFilmography.asStateFlow()
+
+    private val _isLoadingPersonFilmography = MutableStateFlow(false)
+    val isLoadingPersonFilmography: StateFlow<Boolean> = _isLoadingPersonFilmography.asStateFlow()
+
+    private val _hasPreviousSeriesDetail = MutableStateFlow(false)
+    val hasPreviousSeriesDetail: StateFlow<Boolean> = _hasPreviousSeriesDetail.asStateFlow()
+
+    private val detailBackStack = ArrayDeque<SeriesDetailData>()
+    private val similarCache = mutableMapOf<String, List<MediaItemEntity>>()
+    private val personCache = mutableMapOf<String, List<MediaItemEntity>>()
+
+    private var seriesDetailJob: Job? = null
+    private var similarFetchJob: Job? = null
+    private var personFetchJob: Job? = null
     private var localizationJob: Job? = null
 
     suspend fun preloadCachedDiscover() {
@@ -87,14 +119,25 @@ internal class MediaDetailController(
         }
     }
 
+    fun selectDiscoverGenre(genreKey: String, mediaScope: String = "ALL", jumpToDiscover: Boolean = false) {
+        val clean = genreKey.trim().ifBlank { "ALL" }
+        _selectedDiscoverGenre.value = clean
+        if (jumpToDiscover) {
+            _discoverGenreJumpNonce.value = _discoverGenreJumpNonce.value + 1
+        }
+        loadDiscoverGenre(clean, mediaScope)
+    }
+
     fun loadDiscoverGenre(genreKey: String, mediaScope: String) {
         genreFetchJob?.cancel()
-        if (genreKey.isBlank() || genreKey.equals("ALL", ignoreCase = true)) {
+        val normalized = genreKey.trim().ifBlank { "ALL" }
+        _selectedDiscoverGenre.value = normalized
+        if (normalized.equals("ALL", ignoreCase = true)) {
             _genreCatalogItems.value = emptyList()
             _isLoadingGenre.value = false
             return
         }
-        val cacheKey = "${genreKey.lowercase()}|${mediaScope.uppercase()}"
+        val cacheKey = "${normalized.lowercase()}|${mediaScope.uppercase()}"
         val cached = genreCache[cacheKey]
         if (!cached.isNullOrEmpty()) {
             _genreCatalogItems.value = cached
@@ -276,14 +319,31 @@ internal class MediaDetailController(
         }
     }
 
-    fun openSeries(media: MediaItemEntity) {
+    fun openSeries(media: MediaItemEntity, pushCurrentToBackStack: Boolean = false) {
+        seriesDetailJob?.cancel()
+        similarFetchJob?.cancel()
+        localizationJob?.cancel()
+        _selectedPerson.value = null
+
+        val previous = _activeSeriesDetail.value
+        if (pushCurrentToBackStack && previous != null && previous.media.id != media.id) {
+            if (detailBackStack.size >= 8) detailBackStack.removeFirst()
+            detailBackStack.addLast(previous)
+        } else if (!pushCurrentToBackStack) {
+            detailBackStack.clear()
+        }
+        _hasPreviousSeriesDetail.value = detailBackStack.isNotEmpty()
+
         syncMediaContext(media.title, media.originalTitle, null)
         val initialBackdrop = com.example.data.network.resolveMetahubBackdropUrl(media.imdbId)
-        _activeSeriesDetail.value = SeriesDetailData(media = media, backdropUrl = initialBackdrop)
+        val initialDetail = SeriesDetailData(media = media, backdropUrl = initialBackdrop)
+        _activeSeriesDetail.value = initialDetail
         _selectedSeasonNumber.value = 1
         _selectedEpisode.value = null
+        _similarTitles.value = similarCache[similarCacheKey(media)] ?: emptyList()
+
         val preferTr = preferences.value.language == AppLanguage.TR
-        scope.launch {
+        seriesDetailJob = scope.launch {
             _isLoadingSeriesDetail.value = true
             try {
                 val detail = if (media.mediaType.equals("MOVIE", ignoreCase = true)) {
@@ -294,6 +354,7 @@ internal class MediaDetailController(
                 _activeSeriesDetail.value = detail
                 val initialSeason = detail.seasons.firstOrNull()?.number ?: 1
                 _selectedSeasonNumber.value = initialSeason
+                loadSimilarTitles(detail, preferTr)
                 if (preferTr) {
                     localizeSeriesDetailIfNeeded(detail, initialSeason)
                 }
@@ -301,8 +362,107 @@ internal class MediaDetailController(
                 throw e
             } catch (e: Exception) {
                 Log.e(DETAIL_TAG, "Failed to load series details", e)
+                loadSimilarTitles(initialDetail, preferTr)
             } finally {
                 _isLoadingSeriesDetail.value = false
+            }
+        }
+    }
+
+    fun popSeriesDetail(): Boolean {
+        val previous = detailBackStack.removeLastOrNull() ?: return false
+        _hasPreviousSeriesDetail.value = detailBackStack.isNotEmpty()
+        seriesDetailJob?.cancel()
+        similarFetchJob?.cancel()
+        localizationJob?.cancel()
+        _selectedPerson.value = null
+        _isLoadingSeriesDetail.value = false
+        _activeSeriesDetail.value = previous
+        _selectedSeasonNumber.value = previous.seasons.firstOrNull()?.number ?: 1
+        _selectedEpisode.value = null
+        syncMediaContext(previous.media.title, previous.media.originalTitle, null)
+        loadSimilarTitles(previous, preferences.value.language == AppLanguage.TR)
+        return true
+    }
+
+    fun explorePerson(person: CreditPerson) {
+        val cleanName = person.name.trim()
+        if (cleanName.isBlank()) return
+        _selectedPerson.value = person
+        personFetchJob?.cancel()
+
+        val preferTr = preferences.value.language == AppLanguage.TR
+        val cacheKey = "${cleanName.lowercase()}|$preferTr"
+        val cached = personCache[cacheKey]
+        if (cached != null) {
+            _personFilmography.value = cached
+            _isLoadingPersonFilmography.value = false
+            return
+        }
+
+        _personFilmography.value = emptyList()
+        personFetchJob = scope.launch {
+            _isLoadingPersonFilmography.value = true
+            try {
+                val results = metadataApi.fetchPersonFilmography(cleanName, preferTr)
+                if (results.isNotEmpty()) {
+                    personCache[cacheKey] = results
+                }
+                _personFilmography.value = results
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(DETAIL_TAG, "Person filmography fetch failed for $cleanName", e)
+            } finally {
+                _isLoadingPersonFilmography.value = false
+            }
+        }
+    }
+
+    fun dismissPersonSheet() {
+        personFetchJob?.cancel()
+        _selectedPerson.value = null
+        _isLoadingPersonFilmography.value = false
+    }
+
+    private fun similarCacheKey(media: MediaItemEntity): String {
+        val lang = preferences.value.language.name
+        return "${media.imdbId?.lowercase() ?: media.id}|$lang"
+    }
+
+    private fun loadSimilarTitles(detail: SeriesDetailData, preferTr: Boolean) {
+        similarFetchJob?.cancel()
+        val cacheKey = similarCacheKey(detail.media)
+        val cached = similarCache[cacheKey]
+        if (!cached.isNullOrEmpty()) {
+            _similarTitles.value = cached
+            _isLoadingSimilar.value = false
+            return
+        }
+
+        similarFetchJob = scope.launch {
+            _isLoadingSimilar.value = true
+            try {
+                val localPool = mediaLibrary.value + _discoverCatalog.value.rows.flatMap { it.items }
+                val fetched = metadataApi.fetchSimilarTitles(
+                    detail = detail,
+                    localPool = localPool,
+                    preferTurkish = preferTr
+                )
+                if (_activeSeriesDetail.value?.media?.id == detail.media.id) {
+                    if (fetched.isNotEmpty()) {
+                        similarCache[cacheKey] = fetched
+                    }
+                    _similarTitles.value = fetched
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(DETAIL_TAG, "Similar titles fetch failed", e)
+            } finally {
+                if (_activeSeriesDetail.value?.media?.id == detail.media.id) {
+                    _isLoadingSimilar.value = false
+                }
             }
         }
     }
@@ -335,6 +495,13 @@ internal class MediaDetailController(
     }
 
     fun openAiringTodayEpisode(item: AiringTodayItem) {
+        seriesDetailJob?.cancel()
+        similarFetchJob?.cancel()
+        localizationJob?.cancel()
+        detailBackStack.clear()
+        _hasPreviousSeriesDetail.value = false
+        _selectedPerson.value = null
+
         syncMediaContext(item.showTitle, item.showTitle, item.episodeCode)
         val initialMedia = MediaItemEntity(
             id = item.tvmazeId?.let { "tvmaze_$it" } ?: item.id,
@@ -356,17 +523,19 @@ internal class MediaDetailController(
             airdate = "",
             imageUrl = item.posterUrl
         )
-        _activeSeriesDetail.value = SeriesDetailData(
+        val initialDetail = SeriesDetailData(
             media = initialMedia,
             networkName = item.networkName,
             episodes = listOf(initialEpisode),
             backdropUrl = com.example.data.network.resolveMetahubBackdropUrl(item.imdbId)
         )
+        _activeSeriesDetail.value = initialDetail
         _selectedSeasonNumber.value = item.season
         _selectedEpisode.value = initialEpisode
+        _similarTitles.value = similarCache[similarCacheKey(initialMedia)] ?: emptyList()
 
         val preferTr = preferences.value.language == AppLanguage.TR
-        scope.launch {
+        seriesDetailJob = scope.launch {
             _isLoadingSeriesDetail.value = true
             try {
                 val detail = metadataApi.fetchSeriesDetails(initialMedia, preferTr)
@@ -375,6 +544,7 @@ internal class MediaDetailController(
                     _selectedEpisode.value = exact
                     _selectedSeasonNumber.value = exact.season
                 }
+                loadSimilarTitles(detail, preferTr)
                 if (preferTr) {
                     localizeSeriesDetailIfNeeded(detail, item.season)
                 }
@@ -382,6 +552,7 @@ internal class MediaDetailController(
                 throw e
             } catch (e: Exception) {
                 Log.e(DETAIL_TAG, "Failed to load airing episode series", e)
+                loadSimilarTitles(initialDetail, preferTr)
             } finally {
                 _isLoadingSeriesDetail.value = false
             }

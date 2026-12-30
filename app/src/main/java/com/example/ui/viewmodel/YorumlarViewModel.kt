@@ -16,6 +16,7 @@ import com.example.data.network.AiringTodayItem
 import com.example.data.network.CloudflareChallengeTask
 import com.example.data.network.CloudflareCookieStore
 import com.example.data.network.CommentScraperEngine
+import com.example.data.network.CreditPerson
 import com.example.data.network.DiscoverCatalog
 import com.example.data.network.DiscoveredSiteCandidate
 import com.example.data.network.DiscoveryScope
@@ -195,6 +196,8 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
     // Exposed StateFlows delegated to focused controllers
     val discoverCatalog: StateFlow<DiscoverCatalog> get() = mediaController.discoverCatalog
     val isLoadingDiscover: StateFlow<Boolean> get() = mediaController.isLoadingDiscover
+    val selectedDiscoverGenre: StateFlow<String> get() = mediaController.selectedDiscoverGenre
+    val discoverGenreJumpNonce: StateFlow<Int> get() = mediaController.discoverGenreJumpNonce
     val genreCatalogItems: StateFlow<List<MediaItemEntity>> get() = mediaController.genreCatalogItems
     val isLoadingGenre: StateFlow<Boolean> get() = mediaController.isLoadingGenre
     val metadataSearchResults: StateFlow<List<MediaItemEntity>> get() = mediaController.metadataSearchResults
@@ -204,6 +207,12 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
     val isLoadingSeriesDetail: StateFlow<Boolean> get() = mediaController.isLoadingSeriesDetail
     val selectedSeasonNumber: StateFlow<Int> get() = mediaController.selectedSeasonNumber
     val selectedEpisode: StateFlow<EpisodeInfo?> get() = mediaController.selectedEpisode
+    val similarTitles: StateFlow<List<MediaItemEntity>> get() = mediaController.similarTitles
+    val isLoadingSimilar: StateFlow<Boolean> get() = mediaController.isLoadingSimilar
+    val selectedPerson: StateFlow<CreditPerson?> get() = mediaController.selectedPerson
+    val personFilmography: StateFlow<List<MediaItemEntity>> get() = mediaController.personFilmography
+    val isLoadingPersonFilmography: StateFlow<Boolean> get() = mediaController.isLoadingPersonFilmography
+    val hasPreviousSeriesDetail: StateFlow<Boolean> get() = mediaController.hasPreviousSeriesDetail
 
     val searchQuery: StateFlow<String> get() = syncController.searchQuery
     val episodeQuery: StateFlow<String> get() = syncController.episodeQuery
@@ -231,10 +240,16 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
     // Discover & Media Detail actions
     fun refreshDiscover() = mediaController.refreshDiscover()
     fun loadDiscoverGenre(genreKey: String, mediaScope: String) = mediaController.loadDiscoverGenre(genreKey, mediaScope)
+    fun openDiscoverWithGenre(genreKey: String) =
+        mediaController.selectDiscoverGenre(genreKey, mediaScope = "ALL", jumpToDiscover = true)
     fun searchMetadata(query: String) = mediaController.searchMetadata(query)
     fun quickAddMediaByTitle(title: String) = mediaController.quickAddMediaByTitle(title)
     fun loadEpisodesForMedia(media: MediaItemEntity) = mediaController.loadEpisodesForMedia(media)
-    fun openSeries(media: MediaItemEntity) = mediaController.openSeries(media)
+    fun openSeries(media: MediaItemEntity) = mediaController.openSeries(media, pushCurrentToBackStack = false)
+    fun openRelatedSeries(media: MediaItemEntity) = mediaController.openSeries(media, pushCurrentToBackStack = true)
+    fun popSeriesDetail(): Boolean = mediaController.popSeriesDetail()
+    fun explorePerson(person: CreditPerson) = mediaController.explorePerson(person)
+    fun dismissPersonSheet() = mediaController.dismissPersonSheet()
     fun openSeriesByTitle(title: String) = mediaController.openSeriesByTitle(title)
     fun openAiringTodayEpisode(item: AiringTodayItem) = mediaController.openAiringTodayEpisode(item)
     fun selectSeason(seasonNumber: Int) = mediaController.selectSeason(seasonNumber)

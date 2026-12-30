@@ -49,6 +49,13 @@ class MetadataApiService {
         fetchTvdbJson = ::fetchTvdbJson
     )
 
+    private val extrasFetcher = MetadataExtrasFetcher(
+        client = client,
+        activeTmdbKey = ::activeTmdbKey,
+        fetchTmdbJson = ::fetchTmdbJson,
+        fetchGenreCatalog = { genreKey, scope, tr -> discoverFetcher.fetchGenreCatalog(genreKey, scope, tr) }
+    )
+
     fun updateApiKeys(tmdbApiKey: String, tvdbApiKey: String, traktClientId: String = "") {
         userTmdbApiKey = tmdbApiKey.trim()
         userTraktClientId = traktClientId.trim()
@@ -167,6 +174,16 @@ class MetadataApiService {
 
     suspend fun fetchSeriesDetails(media: MediaItemEntity, preferTurkish: Boolean = true): SeriesDetailData =
         localizationHelper.fetchSeriesDetails(media, preferTurkish)
+
+    suspend fun fetchPersonFilmography(personName: String, preferTurkish: Boolean = true): List<MediaItemEntity> =
+        extrasFetcher.fetchPersonFilmography(personName, preferTurkish)
+
+    suspend fun fetchSimilarTitles(
+        detail: SeriesDetailData,
+        localPool: List<MediaItemEntity> = emptyList(),
+        preferTurkish: Boolean = true
+    ): List<MediaItemEntity> =
+        extrasFetcher.fetchSimilarTitles(detail, localPool, preferTurkish)
 
     suspend fun fetchTmdbSeasonEpisodes(
         tmdbShowId: Int,

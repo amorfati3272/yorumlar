@@ -73,7 +73,10 @@ data class AggregatedCommentEntity(
     val likesCount: Long = 0L,
     val repliesCount: Long = 0L,
     val userRating: Double? = null,
-    val siteMetaJson: String = ""
+    val siteMetaJson: String = "",
+    val episodeKey: String = "",
+    val fingerprint: String = "",
+    val languageCode: String = ""
 )
 
 @Entity(tableName = "sentiment_snapshots")

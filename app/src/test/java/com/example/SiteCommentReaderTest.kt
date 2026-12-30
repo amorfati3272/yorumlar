@@ -1,8 +1,10 @@
 package com.example
 
+import com.example.data.cloud.SharedCommentSnapshotEnvelope
 import com.example.data.cloud.SiteCommentReader
 import com.example.data.cloud.SiteCommentRecord
 import com.example.data.cloud.SiteSchemaIds
+import com.example.data.cloud.toSharedSnapshotItem
 import com.example.data.local.AggregatedCommentEntity
 import com.example.data.local.SourceGroups
 import org.junit.Assert.assertEquals
@@ -178,5 +180,75 @@ class SiteCommentReaderTest {
         assertEquals("tt7920978", mediaKey)
         assertEquals("sahsiyet", SiteSchemaIds.normalizeMediaKey("Şahsiyet", null))
         assertNotNull(parsed.toAggregatedCommentEntity())
+    }
+
+    @Test
+    fun normalizesEpisodeKeysFingerprintsLanguageAndR2Snapshot() {
+        assertEquals("all", SiteSchemaIds.normalizeEpisodeKey("Genel"))
+        assertEquals("all", SiteSchemaIds.normalizeEpisodeKey(""))
+        assertEquals("s01e02", SiteSchemaIds.normalizeEpisodeKey("S1 E2"))
+        assertEquals("s01e03", SiteSchemaIds.normalizeEpisodeKey("1x03"))
+        assertEquals("s02e04", SiteSchemaIds.normalizeEpisodeKey("2. Sezon 4. Bölüm"))
+        assertEquals("s02", SiteSchemaIds.normalizeEpisodeKey("S02"))
+        assertEquals("r/television", SiteSchemaIds.normalizeEpisodeKey("r/Television"))
+
+        val fp1 = SiteSchemaIds.computeContentFingerprint(
+            siteId = "yabancidizi",
+            author = "Kaan",
+            content = "Çok sürükleyici   bir dizi, finali efsaneydi!"
+        )
+        val fp2 = SiteSchemaIds.computeContentFingerprint(
+            siteId = "yabancidizi",
+            author = "kaan",
+            content = "cok surukleyici bir dizi finali efsaneydi"
+        )
+        val fpOther = SiteSchemaIds.computeContentFingerprint(
+            siteId = "sezonlukdizi",
+            author = "Kaan",
+            content = "Çok sürükleyici bir dizi, finali efsaneydi!"
+        )
+        assertEquals(fp1, fp2)
+        assertTrue(fp1 != fpOther)
+
+        assertEquals("tr", SiteSchemaIds.detectLanguageCode("Great show", null, "eksisozluk"))
+        assertEquals("en", SiteSchemaIds.detectLanguageCode("Harika dizi", null, "rottentomatoes"))
+        assertEquals("de", SiteSchemaIds.detectLanguageCode("Toller Film", "DE", "imdb"))
+
+        val local = AggregatedCommentEntity(
+            id = "id_legacy",
+            mediaTitle = "Severance",
+            episodeLabel = "2. Sezon 1. Bölüm",
+            author = "Mert",
+            content = "Inanılmaz bir başlangıç olmuş bu sezon!",
+            sourceName = "Ekşi Sözlük",
+            sourceDomain = "eksisozluk.com",
+            sourceGroup = SourceGroups.COMMUNITY,
+            commentUrl = "https://eksisozluk.com/entry/123",
+            commentTimestamp = 1_740_000_000_000L,
+            siteId = "eksisozluk",
+            isFavorite = true,
+            isSeenInFeed = true,
+            translatedContentTr = "Local TR cache"
+        )
+        val item = local.toSharedSnapshotItem()
+        val envelope = SharedCommentSnapshotEnvelope(
+            mediaKey = "tt11280740",
+            imdbId = "tt11280740",
+            updatedAtMs = 1_740_000_000_000L,
+            comments = listOf(item)
+        )
+        val json = envelope.toJsonString()
+        assertTrue(json.contains(""""schemaVersion":1"""))
+        assertTrue(json.contains(""""epKey":"s02e01""""))
+        assertTrue(json.contains(""""lang":"tr""""))
+        assertTrue(!json.contains("isFavorite"))
+        assertTrue(!json.contains("translatedContentTr"))
+
+        val restored = item.toLocalEntity()
+        assertEquals("s02e01", restored.episodeKey)
+        assertEquals("tr", restored.languageCode)
+        assertEquals(fp1.length, restored.fingerprint.length)
+        assertEquals(false, restored.isFavorite)
+        assertEquals("", restored.translatedContentTr)
     }
 }

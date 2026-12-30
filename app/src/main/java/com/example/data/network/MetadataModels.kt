@@ -30,6 +30,13 @@ data class SeasonInfo(
     val summary: String = ""
 )
 
+data class CreditPerson(
+    val name: String,
+    val role: String = "",
+    val isDirector: Boolean = false,
+    val imageUrl: String = ""
+)
+
 data class SeriesDetailData(
     val media: MediaItemEntity,
     val networkName: String = "",
@@ -37,7 +44,9 @@ data class SeriesDetailData(
     val seasons: List<SeasonInfo> = emptyList(),
     val episodes: List<EpisodeInfo> = emptyList(),
     val tmdbId: Int? = null,
-    val backdropUrl: String = ""
+    val backdropUrl: String = "",
+    val directors: List<CreditPerson> = emptyList(),
+    val cast: List<CreditPerson> = emptyList()
 )
 
 fun resolveMetahubBackdropUrl(imdbId: String?): String {
@@ -89,7 +98,9 @@ internal data class TmdbShowLocalization(
     val title: String,
     val overview: String,
     val seasonOverviews: Map<Int, Pair<String, String>>,
-    val backdropUrl: String = ""
+    val backdropUrl: String = "",
+    val directors: List<CreditPerson> = emptyList(),
+    val cast: List<CreditPerson> = emptyList()
 )
 
 internal fun mapTmdbGenreIds(arr: JSONArray?, preferTurkish: Boolean): String {

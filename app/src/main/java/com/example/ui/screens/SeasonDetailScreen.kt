@@ -52,6 +52,7 @@ import com.example.data.local.AggregatedCommentEntity
 import com.example.data.network.EpisodeInfo
 import com.example.data.network.SeriesDetailData
 import com.example.i18n.LocalAppStrings
+import com.example.ui.components.EditorialChip
 import com.example.ui.components.SeasonPulseCard
 
 @Composable
@@ -155,10 +156,11 @@ fun SeasonDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(detail.seasons, key = { it.number }) { s ->
-                            FilterChip(
+                            EditorialChip(
+                                label = "${strings.seasonLabel} ${s.number}",
                                 selected = s.number == seasonNumber,
                                 onClick = { onSwitchSeason(s.number) },
-                                label = { Text("${strings.seasonLabel} ${s.number}") },
+                                compact = true,
                                 modifier = Modifier.testTag("season_switch_chip_${s.number}")
                             )
                         }

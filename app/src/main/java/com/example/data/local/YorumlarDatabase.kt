@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AggregatedCommentEntity::class,
         SentimentSnapshotEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class YorumlarDatabase : RoomDatabase() {
@@ -62,6 +62,14 @@ abstract class YorumlarDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE aggregated_comments ADD COLUMN episodeKey TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE aggregated_comments ADD COLUMN fingerprint TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE aggregated_comments ADD COLUMN languageCode TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): YorumlarDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -69,7 +77,7 @@ abstract class YorumlarDatabase : RoomDatabase() {
                     YorumlarDatabase::class.java,
                     "yorumlar_db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }

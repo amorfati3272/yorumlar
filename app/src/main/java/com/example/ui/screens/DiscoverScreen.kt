@@ -95,6 +95,7 @@ import com.example.ui.components.CinemaEmptyStateCard
 import com.example.ui.components.CinemaWaveIndicator
 import com.example.ui.components.DecisionAssistantCard
 import com.example.ui.components.DiscoverLoadingSkeleton
+import com.example.ui.components.EditorialChip
 import com.example.ui.components.EditorialCycleTitle
 import com.example.ui.components.EditorialHeaderHintPill
 import com.example.ui.components.EditorialIconActionButton
@@ -105,14 +106,14 @@ import com.example.ui.viewmodel.MoodRecUiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private data class DiscoverGenreFilter(
+internal data class DiscoverGenreFilter(
     val key: String,
     val labelTr: String,
     val labelEn: String,
     val matchTokens: List<String>
 )
 
-private val discoverGenreFilters = listOf(
+internal val discoverGenreFilters = listOf(
     DiscoverGenreFilter("Drama", "Dram", "Drama", listOf("drama", "dram")),
     DiscoverGenreFilter("Action", "Aksiyon", "Action", listOf("action", "aksiyon")),
     DiscoverGenreFilter("Sci-Fi", "Bilim Kurgu", "Sci-Fi", listOf("sci", "bilim", "science")),
@@ -128,6 +129,53 @@ private val discoverGenreFilters = listOf(
     DiscoverGenreFilter("Documentary", "Belgesel", "Documentary", listOf("documentary", "belgesel")),
     DiscoverGenreFilter("History", "Tarih", "History", listOf("history", "tarih", "biography", "biyografi"))
 )
+
+private val EXTRA_GENRE_TR_LABELS = mapOf(
+    "family" to "Aile",
+    "war" to "Savaş",
+    "western" to "Western",
+    "music" to "Müzik",
+    "musical" to "Müzikal",
+    "sport" to "Spor",
+    "biography" to "Biyografi",
+    "reality" to "Reality",
+    "talk-show" to "Talk Show",
+    "news" to "Haber",
+    "short" to "Kısa Film"
+)
+
+internal fun resolveDiscoverGenreKey(rawGenre: String): String {
+    val clean = rawGenre.trim()
+    if (clean.isBlank()) return "ALL"
+    val lower = clean.lowercase()
+    val exact = discoverGenreFilters.find {
+        it.key.equals(clean, ignoreCase = true) ||
+            it.labelTr.equals(clean, ignoreCase = true) ||
+            it.labelEn.equals(clean, ignoreCase = true)
+    }
+    if (exact != null) return exact.key
+    val tokenMatch = discoverGenreFilters.find { filter ->
+        filter.matchTokens.any { token -> lower.contains(token) }
+    }
+    return tokenMatch?.key ?: clean
+}
+
+internal fun localizeGenreLabel(rawGenre: String, isTr: Boolean): String {
+    val clean = rawGenre.trim()
+    if (clean.isBlank()) return ""
+    val lower = clean.lowercase()
+    val preset = discoverGenreFilters.find {
+        it.key.equals(clean, ignoreCase = true) ||
+            it.labelTr.equals(clean, ignoreCase = true) ||
+            it.labelEn.equals(clean, ignoreCase = true) ||
+            it.matchTokens.any { token -> lower == token || (token.length >= 4 && lower.contains(token)) }
+    }
+    if (preset != null) return if (isTr) preset.labelTr else preset.labelEn
+    if (isTr) {
+        EXTRA_GENRE_TR_LABELS[lower]?.let { return it }
+    }
+    return clean
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -162,6 +210,8 @@ fun DiscoverScreen(
     headerTitleOnRight: Boolean = true,
     hasSeenHeaderCycleHint: Boolean = true,
     onDismissHeaderCycleHint: () -> Unit = {},
+    selectedGenreKey: String = "ALL",
+    genreJumpNonce: Int = 0,
     genreCatalogItems: List<MediaItemEntity> = emptyList(),
     isLoadingGenre: Boolean = false,
     onSelectGenre: (genreKey: String, mediaScope: String) -> Unit = { _, _ -> },
@@ -170,11 +220,17 @@ fun DiscoverScreen(
     val strings = LocalAppStrings.current
     val isTr = language == AppLanguage.TR
     var selectedScope by rememberSaveable { mutableStateOf("ALL") } // ALL -> MOVIE -> TV -> ALL
-    var selectedGenre by rememberSaveable { mutableStateOf("ALL") }
+    var selectedGenre by rememberSaveable { mutableStateOf(selectedGenreKey) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showSearchBar by rememberSaveable { mutableStateOf(false) }
     val searchFocusRequester = remember { FocusRequester() }
     val isSearchVisible = showSearchBar || searchQuery.isNotBlank()
+
+    LaunchedEffect(selectedGenreKey) {
+        if (selectedGenre != selectedGenreKey) {
+            selectedGenre = selectedGenreKey
+        }
+    }
 
     LaunchedEffect(showSearchBar) {
         if (showSearchBar) {
@@ -220,7 +276,17 @@ fun DiscoverScreen(
     }
 
     val activeGenreFilter = remember(selectedGenre) {
-        discoverGenreFilters.find { it.key == selectedGenre }
+        if (selectedGenre.isBlank() || selectedGenre.equals("ALL", ignoreCase = true)) {
+            null
+        } else {
+            discoverGenreFilters.find { it.key.equals(selectedGenre, ignoreCase = true) }
+                ?: DiscoverGenreFilter(
+                    key = selectedGenre,
+                    labelTr = localizeGenreLabel(selectedGenre, isTr = true),
+                    labelEn = localizeGenreLabel(selectedGenre, isTr = false),
+                    matchTokens = listOf(selectedGenre.lowercase())
+                )
+        }
     }
 
     val filteredRows = remember(catalog.rows, selectedScope, activeGenreFilter, genreCatalogItems) {
@@ -279,6 +345,17 @@ fun DiscoverScreen(
 
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
+    var lastHandledJumpNonce by rememberSaveable { mutableStateOf(0) }
+    LaunchedEffect(genreJumpNonce) {
+        if (genreJumpNonce > 0 && genreJumpNonce != lastHandledJumpNonce) {
+            lastHandledJumpNonce = genreJumpNonce
+            selectedScope = "ALL"
+            searchQuery = ""
+            showSearchBar = false
+            onSearchMetadata("")
+            listState.animateScrollToItem(0)
+        }
+    }
     val showStickyHeader by remember {
         derivedStateOf { listState.firstVisibleItemIndex > 0 }
     }
@@ -692,7 +769,7 @@ fun DiscoverScreen(
                                 DiscoverRowHeader(
                                     icon = Icons.Outlined.Schedule,
                                     title = strings.discoverAiringToday,
-                                    provider = DiscoverProvider.NUVIO,
+                                    provider = DiscoverProvider.TVMAZE,
                                     count = catalog.airingToday.size,
                                     accentIsAmber = true
                                 )
@@ -790,38 +867,45 @@ private fun DiscoverGenreFilterRow(
     tagPrefix: String,
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp)
 ) {
+    val genres = remember(selectedGenre) {
+        val hasPreset = selectedGenre.isBlank() ||
+            selectedGenre.equals("ALL", ignoreCase = true) ||
+            discoverGenreFilters.any { it.key.equals(selectedGenre, ignoreCase = true) }
+        if (hasPreset) {
+            discoverGenreFilters
+        } else {
+            listOf(
+                DiscoverGenreFilter(
+                    key = selectedGenre,
+                    labelTr = localizeGenreLabel(selectedGenre, isTr = true),
+                    labelEn = localizeGenreLabel(selectedGenre, isTr = false),
+                    matchTokens = listOf(selectedGenre.lowercase())
+                )
+            ) + discoverGenreFilters
+        }
+    }
+    val rowState = rememberLazyListState()
+    LaunchedEffect(selectedGenre, genres) {
+        val idx = genres.indexOfFirst { it.key.equals(selectedGenre, ignoreCase = true) }
+        if (idx >= 0) {
+            rowState.animateScrollToItem(idx)
+        }
+    }
     LazyRow(
+        state = rowState,
         contentPadding = contentPadding,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        items(discoverGenreFilters, key = { it.key }) { genre ->
-            val isSelected = selectedGenre == genre.key
-            FilterChip(
+        items(genres, key = { it.key }) { genre ->
+            val isSelected = selectedGenre.equals(genre.key, ignoreCase = true)
+            EditorialChip(
+                label = if (isTr) genre.labelTr else genre.labelEn,
                 selected = isSelected,
                 onClick = {
                     onSelectGenre(if (isSelected) "ALL" else genre.key)
                 },
-                label = {
-                    Text(
-                        text = if (isTr) genre.labelTr else genre.labelEn,
-                        maxLines = 1,
-                        softWrap = false,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                    )
-                },
-                shape = RoundedCornerShape(50),
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                    enabled = true,
-                    selected = isSelected,
-                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
-                    selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
-                ),
+                compact = tagPrefix.contains("sticky"),
                 modifier = Modifier.testTag("${tagPrefix}${genre.key}")
             )
         }

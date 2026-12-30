@@ -186,9 +186,8 @@ fun CloudflareChallengeSheet(
                 webViewRef?.let { wv ->
                     wv.stopLoading()
                     wv.webChromeClient = null
-                    if (!rendererCrashed) {
-                        wv.loadUrl("about:blank")
-                    }
+                    wv.webViewClient = WebViewClient()
+                    (wv.parent as? android.view.ViewGroup)?.removeView(wv)
                     wv.removeAllViews()
                     wv.destroy()
                 }
@@ -290,6 +289,9 @@ fun CloudflareChallengeSheet(
                         AndroidView(
                             factory = { context ->
                                 WebView(context).apply {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                                    }
                                     val cookieManager = CookieManager.getInstance()
                                     cookieManager.setAcceptCookie(true)
                                     cookieManager.setAcceptThirdPartyCookies(this, true)
@@ -365,12 +367,16 @@ fun CloudflareChallengeSheet(
                                             view: WebView?,
                                             detail: RenderProcessGoneDetail?
                                         ): Boolean {
+                                            WebViewHtmlFetcher.recordRendererCrash()
                                             rendererCrashed = true
                                             mainFrameError = "WebView renderer reset"
                                             showWebView = true
                                             webViewRef = null
                                             runCatching {
+                                                view?.stopLoading()
+                                                view?.webChromeClient = null
                                                 (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                                                view?.removeAllViews()
                                                 view?.destroy()
                                             }
                                             return true
