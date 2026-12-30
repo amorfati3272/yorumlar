@@ -53,7 +53,20 @@ class SiteConfigRegistryTest {
         assertNotNull(manifest)
         assertEquals(45, manifest!!.entries.size)
 
+        var streamingCount = 0
+        var communityCount = 0
         val loadedSpecs = manifest.entries.map { entry ->
+            val expectedPrefix = if (entry.sourceGroup.equals(SourceGroups.COMMUNITY, ignoreCase = true)) {
+                communityCount++
+                "community/"
+            } else {
+                streamingCount++
+                "sites/"
+            }
+            assertTrue(
+                "Expected ${entry.siteId} to live under $expectedPrefix, got ${entry.file}",
+                entry.file.startsWith(expectedPrefix)
+            )
             val raw = app.assets.open(entry.file).bufferedReader().use { it.readText() }
             val spec = SiteConfigSpec.fromJson(JSONObject(raw), fallbackSiteId = entry.siteId)
             assertNotNull("Failed to parse bundled config ${entry.file}", spec)
@@ -61,6 +74,8 @@ class SiteConfigRegistryTest {
             assertTrue("Missing searchPathTemplate for ${entry.siteId}", spec.searchPathTemplate.isNotBlank())
             spec
         }
+        assertEquals(26, streamingCount)
+        assertEquals(19, communityCount)
 
         SiteConfigRegistry.overrideRulesForTest(loadedSpecs, SiteConfigSourceLabels.BUNDLED)
 
@@ -274,8 +289,8 @@ class SiteConfigRegistryTest {
               "version": "2026.12.30.99",
               "repo": "amorfati3272/yorumlar",
               "sites": [
-                { "siteId": "sezonlukdizi", "file": "configs/sezonlukdizi.json" },
-                { "siteId": "yabancidizi", "file": "configs/yabancidizi.json" }
+                { "siteId": "sezonlukdizi", "file": "sites/sezonlukdizi.json", "sourceGroup": "STREAMING" },
+                { "siteId": "letterboxd", "file": "community/letterboxd.json", "sourceGroup": "COMMUNITY" }
               ]
             }
         """.trimIndent()
@@ -290,13 +305,13 @@ class SiteConfigRegistryTest {
               "configVersion": 3
             }
         """.trimIndent()
-        val ydJson = """
+        val letterboxdJson = """
             {
-              "siteId": "yabancidizi",
-              "name": "YabancıDizi",
-              "sourceGroup": "STREAMING",
-              "activeDomain": "yabancidizi.pro",
-              "commentItemSelector": ".comments-list .comment-item",
+              "siteId": "letterboxd",
+              "name": "Letterboxd",
+              "sourceGroup": "COMMUNITY",
+              "activeDomain": "letterboxd.com",
+              "commentItemSelector": "li.film-detail",
               "configVersion": 2
             }
         """.trimIndent()
@@ -305,8 +320,8 @@ class SiteConfigRegistryTest {
             val url = chain.request().url.toString()
             val bodyText = when {
                 url.endsWith("/index.json") -> indexJson
-                url.endsWith("/configs/sezonlukdizi.json") -> sezonlukJson
-                url.endsWith("/configs/yabancidizi.json") -> ydJson
+                url.endsWith("/sites/sezonlukdizi.json") -> sezonlukJson
+                url.endsWith("/community/letterboxd.json") -> letterboxdJson
                 else -> null
             }
             if (bodyText != null) {
@@ -341,6 +356,6 @@ class SiteConfigRegistryTest {
         assertEquals(2, payload.specs.size)
         assertEquals("sezonlukdizi.vip", payload.specs.first { it.siteId == "sezonlukdizi" }.activeDomain)
         assertEquals(SiteFetchModes.DISQUS, payload.specs.first { it.siteId == "sezonlukdizi" }.fetchMode)
-        assertEquals("yabancidizi.pro", payload.specs.first { it.siteId == "yabancidizi" }.activeDomain)
+        assertEquals("letterboxd.com", payload.specs.first { it.siteId == "letterboxd" }.activeDomain)
     }
 }

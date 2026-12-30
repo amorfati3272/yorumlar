@@ -885,7 +885,7 @@ class CommentScraperEngine {
             }
         }
 
-        // 0. Declarative POST search rule (when configured in /sites/configs/<id>.json)
+        // 0. Declarative POST search rule (when configured in /sites/sites/<id>.json or /sites/community/<id>.json)
         if (rule != null && rule.searchMethod.equals("POST", ignoreCase = true)) {
             val actionUrl = ScraperUtils.buildSearchUrl(cleanDomain, rule.searchPathTemplate, queriesToTry.first())
             val paramName = rule.searchFormParam.ifBlank { "s" }

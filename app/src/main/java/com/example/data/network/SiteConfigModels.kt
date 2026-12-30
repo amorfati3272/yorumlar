@@ -235,14 +235,21 @@ data class SiteConfigIndexManifest(
                 val item = arr.optJSONObject(i) ?: continue
                 val siteId = item.optString("siteId", "").trim().lowercase(Locale.US)
                 if (siteId.isBlank() || !siteId.matches(Regex("^[a-z0-9_\\-]{1,48}$"))) continue
-                val file = item.optString("file", "configs/$siteId.json").trim()
+                val sourceGroup = item.optString("sourceGroup", SourceGroups.STREAMING)
+                val defaultFolder = if (sourceGroup.equals(SourceGroups.COMMUNITY, ignoreCase = true)) {
+                    "community"
+                } else {
+                    "sites"
+                }
+                val defaultFile = "$defaultFolder/$siteId.json"
+                val file = item.optString("file", defaultFile).trim()
                     .removePrefix("/")
                 entries.add(
                     SiteConfigIndexEntry(
                         siteId = siteId,
-                        file = if (file.isBlank() || file.contains("..")) "configs/$siteId.json" else file,
+                        file = if (file.isBlank() || file.contains("..")) defaultFile else file,
                         name = item.optString("name", ""),
-                        sourceGroup = item.optString("sourceGroup", SourceGroups.STREAMING),
+                        sourceGroup = sourceGroup,
                         activeDomain = item.optString("activeDomain", ""),
                         configVersion = item.optInt("configVersion", 1).coerceAtLeast(1)
                     )

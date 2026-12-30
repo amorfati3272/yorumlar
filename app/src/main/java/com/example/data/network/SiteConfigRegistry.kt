@@ -283,16 +283,18 @@ object SiteConfigRegistry {
                     }
                 }
             } else {
-                val files = assets.list("configs").orEmpty()
-                for (fileName in files) {
-                    if (!fileName.endsWith(".json")) continue
-                    val fallbackId = fileName.removeSuffix(".json")
-                    runCatching {
-                        assets.open("configs/$fileName").bufferedReader().use { it.readText() }
-                    }.getOrNull()?.let { raw ->
+                for (folder in listOf("sites", "community")) {
+                    val files = assets.list(folder).orEmpty()
+                    for (fileName in files) {
+                        if (!fileName.endsWith(".json")) continue
+                        val fallbackId = fileName.removeSuffix(".json")
                         runCatching {
-                            SiteConfigSpec.fromJson(JSONObject(raw), fallbackSiteId = fallbackId)
-                        }.getOrNull()?.let { specs.add(it) }
+                            assets.open("$folder/$fileName").bufferedReader().use { it.readText() }
+                        }.getOrNull()?.let { raw ->
+                            runCatching {
+                                SiteConfigSpec.fromJson(JSONObject(raw), fallbackSiteId = fallbackId)
+                            }.getOrNull()?.let { specs.add(it) }
+                        }
                     }
                 }
             }

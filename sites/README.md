@@ -3,7 +3,7 @@
 This directory is the **single source of truth** for supported streaming and community comment sites in **Yorumlar** (`github.com/amorfati3272/yorumlar`).
 
 - The Android build packages `sites/` directly into APK assets as bundled defaults.
-- When users run **Sync from GitHub** (no login required), the app downloads `sites/index.json` and `sites/configs/<siteId>.json` directly from `https://raw.githubusercontent.com/amorfati3272/yorumlar/main/sites/`.
+- When users run **Sync from GitHub** (no login required), the app downloads `sites/index.json` and each entry's JSON file from `sites/sites/<siteId>.json` or `sites/community/<siteId>.json` directly from `https://raw.githubusercontent.com/amorfati3272/yorumlar/main/sites/`.
 - Domain changes pushed to `main` (e.g., `activeDomain` / `candidateDomains`) and HTML selector improvements are merged into users' local targets while preserving their toggle preferences.
 
 ## Folder Layout
@@ -12,16 +12,21 @@ This directory is the **single source of truth** for supported streaming and com
 sites/
 ├── README.md
 ├── index.json               # Catalog manifest listing every site config
-└── configs/
-    ├── yabancidizi.json
-    ├── hdfilmcehennemi.json
-    ├── dizibox.json
+├── sites/                   # Streaming sites (sourceGroup: STREAMING)
+│   ├── yabancidizi.json
+│   ├── hdfilmcehennemi.json
+│   ├── dizibox.json
+│   └── ...
+└── community/               # Community & review sites (sourceGroup: COMMUNITY)
+    ├── letterboxd.json
+    ├── imdb.json
+    ├── eksisozluk.json
     └── ...
 ```
 
 ## Contributing a Domain Update or Selector Fix
 
-1. Edit the matching file in `sites/configs/<siteId>.json` (or create a new `<siteId>.json` and add it to `sites/index.json`).
+1. Edit the matching file in `sites/sites/<siteId>.json` (for streaming sites) or `sites/community/<siteId>.json` (for community/review sites), or create a new `<siteId>.json` and add it to `sites/index.json`.
 2. Keep `siteId` lowercase alphanumeric (`[a-z0-9_-]`), matching the filename.
 3. Update `activeDomain` (without `https://`) and keep older mirrors inside `candidateDomains`.
 4. Increment `configVersion` by `1` so clients detect the update cleanly.
