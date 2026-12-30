@@ -27,13 +27,20 @@ abstract class YorumlarDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: YorumlarDatabase? = null
 
-        // Explicitly remove scam/clone domains flagged by user
+        // Explicitly remove scam/clone/shut-down/non-comment targets
         val removedScamTargetIds: List<String> = listOf(
             "dizipal",
             "dizimore",
             "turkanime",
             "myanimelist",
-            "anilist"
+            "anilist",
+            "diziwatch",
+            "dizigong",
+            "justwatch",
+            "sinewix",
+            "filmizlesene",
+            "sinemaizle",
+            "filmkovasi"
         )
 
         private val MIGRATION_2_3 = object : Migration(2, 3) {

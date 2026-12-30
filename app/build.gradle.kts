@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.yorumlar.kvtqmx"
     minSdk = 24
     targetSdk = 37
-    versionCode = 6
-    versionName = "6.0"
+    versionCode = 10
+    versionName = "10.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -79,6 +79,11 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+  sourceSets {
+    getByName("main") {
+      assets.srcDirs("src/main/assets", "../sites")
+    }
   }
 }
 

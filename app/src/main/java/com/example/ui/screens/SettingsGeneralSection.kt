@@ -75,6 +75,7 @@ internal fun LazyListScope.settingsGeneralSection(
     onSetDiscoverCatalogs: (Set<String>) -> Unit,
     onSetLanguage: (AppLanguage) -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
+    onSetHeaderTitleOnRight: (Boolean) -> Unit = {},
     onSetNotificationsEnabled: (Boolean) -> Unit,
     onSetCheckIntervalHours: (Int) -> Unit,
     onSendTestNotification: () -> Unit,
@@ -88,17 +89,6 @@ internal fun LazyListScope.settingsGeneralSection(
     onSyncSharedCommentsNow: () -> Unit = {}
 ) {
     // === GENERAL SETTINGS & DISCOVER CATALOGS (Unified Visual Language) ===
-    item {
-        Text(
-            text = strings.settingsTabGeneral,
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-        )
-    }
-
     // 0a. Verification Tasks Queue Card (kept at top of General settings)
     item(key = "verification_tasks_card") {
         val hasPending = pendingVerificationTargets.isNotEmpty()
@@ -486,6 +476,31 @@ internal fun LazyListScope.settingsGeneralSection(
                 onSelect = { name ->
                     onSetThemeMode(runCatching { ThemeMode.valueOf(name) }.getOrDefault(ThemeMode.DARK))
                 }
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            val isTr = preferences.language == AppLanguage.TR
+            Text(
+                text = if (isTr) "Başlık Hizalama" else "Header Alignment",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+            )
+            Text(
+                text = if (isTr) {
+                    "Sağda: küçük alt başlık solda, ana başlık sağda. Solda: ana başlık solda, alt başlık sağda."
+                } else {
+                    "Right: subtitle left, main title right. Left: main title left, subtitle right."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            SettingsSegmentedBar(
+                options = listOf(
+                    SegmentOption("RIGHT", if (isTr) "Sağda" else "Right", null, "header_align_right_chip"),
+                    SegmentOption("LEFT", if (isTr) "Solda" else "Left", null, "header_align_left_chip")
+                ),
+                selectedKey = if (preferences.headerTitleOnRight) "RIGHT" else "LEFT",
+                onSelect = { key -> onSetHeaderTitleOnRight(key == "RIGHT") }
             )
         }
     }

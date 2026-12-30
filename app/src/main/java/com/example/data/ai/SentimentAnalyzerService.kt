@@ -52,7 +52,13 @@ data class MoodRecommendation(
     val title: String,
     val mediaType: String,
     val reason: String,
-    val viewerQuoteHighlight: String
+    val viewerQuoteHighlight: String,
+    val posterUrl: String = "",
+    val year: String = "",
+    val rating: Double? = null,
+    val imdbId: String? = null,
+    val genresCsv: String = "",
+    val summary: String = ""
 )
 
 data class CompareTitleInput(
@@ -414,7 +420,11 @@ class SentimentAnalyzerService {
         moodLabel: String,
         comments: List<AggregatedCommentEntity>,
         catalogTitles: List<String>,
-        language: AppLanguage
+        language: AppLanguage,
+        formatFilter: String = "ALL",
+        lengthFilter: String = "ANY",
+        excludeTitles: Set<String> = emptySet(),
+        customQuery: String = ""
     ): List<MoodRecommendation> {
         val outputLang = if (language == AppLanguage.TR) "Turkish (Türkçe)" else "English"
         val commentSnippets = comments
@@ -424,13 +434,39 @@ class SentimentAnalyzerService {
             .joinToString("\n") { c ->
                 "- [${c.mediaTitle}] (${c.sentimentLabel}): \"${c.content.replace("\"", "'").take(140)}\""
             }
-        val catalogContext = catalogTitles.distinct().take(36).joinToString(", ")
+        val catalogContext = catalogTitles
+            .filterNot { it.trim().lowercase() in excludeTitles }
+            .distinct()
+            .take(36)
+            .joinToString(", ")
+
+        val formatConstraint = when (formatFilter.uppercase()) {
+            "TV" -> "STRICT FORMAT: Recommend ONLY TV series (mediaType = \"TV\"). Do NOT return movies."
+            "MOVIE" -> "STRICT FORMAT: Recommend ONLY feature movies (mediaType = \"MOVIE\"). Do NOT return TV series."
+            else -> "Format: Mix TV series and movies as best fits the request."
+        }
+        val lengthConstraint = when (lengthFilter.uppercase()) {
+            "SHORT" -> "STRICT LENGTH: Recommend quick-watch titles under ~2 hours (single movies or short features)."
+            "MINI" -> "STRICT LENGTH: Recommend tight limited/mini-series (1 season or <= 10 episodes) or single movies."
+            "LONG" -> "STRICT LENGTH: Recommend multi-season binge-worthy series (3+ seasons) or epic sagas."
+            else -> ""
+        }
+        val excludeConstraint = if (excludeTitles.isNotEmpty()) {
+            "STRICT EXCLUSION: The user already has these titles in their Library — NEVER recommend any of them: ${excludeTitles.take(40).joinToString(", ")}."
+        } else ""
+        val customConstraint = if (customQuery.isNotBlank()) {
+            "User's exact custom craving: \"${customQuery.trim()}\"."
+        } else ""
 
         val prompt = """
             You are a cinema & TV curator inside a viewer-review app.
-            The user wants something to watch matching this mood: "$moodLabel".
+            The user wants something to watch matching this mood/request: "$moodLabel".
+            $customConstraint
+            $formatConstraint
+            $lengthConstraint
+            $excludeConstraint
             Do NOT recommend anime.
-            Use the viewer reviews and catalog titles below as primary inspiration (you may also include iconic critically acclaimed live-action TV shows or movies that strongly fit the mood, especially Turkish or global hits if relevant).
+            Use the viewer reviews and catalog titles below as inspiration (you may also include iconic critically acclaimed live-action TV shows or movies that strongly fit, especially Turkish or global hits if relevant).
             Viewer reviews in app:
             ${commentSnippets.ifBlank { "(none yet)" }}
             Catalog titles in app:
@@ -457,6 +493,7 @@ class SentimentAnalyzerService {
             val reason = obj.optString("reason", "").trim()
             val quote = obj.optString("viewerQuoteHighlight", "").trim()
             if (title.isNotBlank() && reason.isNotBlank()) {
+                if (title.lowercase() in excludeTitles) continue
                 list.add(
                     MoodRecommendation(
                         title = title,

@@ -144,8 +144,12 @@ internal fun DashboardScanFeedbackStrip(
     statusMessage: String?,
     pendingCloudflareTasks: List<CloudflareChallengeTask>,
     lastScanReports: List<SourceScanReport>,
-    onSolveCloudflareTask: (CloudflareChallengeTask) -> Unit
+    onSolveCloudflareTask: (CloudflareChallengeTask) -> Unit,
+    isRepairingDomains: Boolean = false,
+    onRepairFailingDomains: ((List<String>) -> Unit)? = null,
+    onVerifyAllCloudflareTasks: ((List<CloudflareChallengeTask>) -> Unit)? = null
 ) {
+    val isTr = LocalAppStrings.current.navDiscover == "Keşfet"
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!statusMessage.isNullOrBlank()) {
             Surface(
@@ -166,44 +170,18 @@ internal fun DashboardScanFeedbackStrip(
         if (pendingCloudflareTasks.isNotEmpty()) {
             CloudflarePendingStrip(
                 tasks = pendingCloudflareTasks,
-                onSolveTask = onSolveCloudflareTask
+                onSolveTask = onSolveCloudflareTask,
+                onVerifyAll = onVerifyAllCloudflareTasks
             )
         }
 
-        val hitReports = lastScanReports.filter { it.commentCount > 0 }
-        val errorReports = lastScanReports.filter { !it.needsCloudflare && it.commentCount == 0 && !it.error.isNullOrBlank() }
-        if (hitReports.isNotEmpty() || errorReports.isNotEmpty()) {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                items(hitReports, key = { "hit_${it.targetId}" }) { rep ->
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
-                    ) {
-                        Text(
-                            text = "${rep.sourceName}: +${rep.commentCount}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                        )
-                    }
-                }
-                items(errorReports.take(10), key = { "err_${it.targetId}" }) { rep ->
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
-                    ) {
-                        Text(
-                            text = "${rep.sourceName}: ${rep.error.orEmpty().take(24)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                        )
-                    }
-                }
-            }
+        if (lastScanReports.isNotEmpty()) {
+            com.example.ui.components.ScanDiagnosticsStrip(
+                reports = lastScanReports,
+                isTurkish = isTr,
+                isRepairingDomains = isRepairingDomains,
+                onRepairFailingDomains = onRepairFailingDomains
+            )
         }
     }
 }
@@ -242,24 +220,39 @@ internal fun FeedAiConsensusCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                    ) {
                         Icon(
                             imageVector = Icons.Outlined.AutoAwesome,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = strings.aiConsensusTitle,
-                            style = MaterialTheme.typography.titleMedium
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Text(
-                        text = "${posCount}+  •  ${neuCount}~  •  ${negCount}-",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        Text(
+                            text = "${posCount}+ • ${neuCount}~ • ${negCount}-",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.secondary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
                 }
 
                 Row(

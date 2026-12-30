@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,16 +21,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Star
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,7 +48,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,6 +60,7 @@ import com.example.data.local.AggregatedCommentEntity
 import com.example.data.local.MediaItemEntity
 import com.example.data.network.AiringTodayItem
 import com.example.i18n.LocalAppStrings
+import com.example.ui.components.CinemaWaveIndicator
 import com.example.ui.components.MediaAddActionMenu
 import com.example.ui.components.PosterAsyncImage
 import com.example.ui.theme.SentimentNegative
@@ -128,29 +134,39 @@ internal fun MetadataSearchResultRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PosterMediaCard(
     item: MediaItemEntity,
     isInCompare: Boolean,
     compareQueueCount: Int,
+    isMultiSelectMode: Boolean = false,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     onToggleCompare: () -> Unit,
     onDelete: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val haptic = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
         border = BorderStroke(
-            width = if (isInCompare) 1.5.dp else 1.dp,
-            color = if (isInCompare) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+            width = if (isInCompare) 2.dp else 1.dp,
+            color = if (isInCompare) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant
         ),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                }
+            )
             .testTag("media_card_${item.id}")
     ) {
         Column {
@@ -236,6 +252,36 @@ internal fun PosterMediaCard(
                         onToggleCompare = onToggleCompare,
                         allowRemoveFromLibrary = true
                     )
+                }
+
+                if (isMultiSelectMode || isInCompare) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isInCompare) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            Color.Black.copy(alpha = 0.52f)
+                        },
+                        border = BorderStroke(
+                            1.5.dp,
+                            if (isInCompare) Color.Transparent else Color.White.copy(alpha = 0.75f)
+                        ),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp)
+                            .size(22.dp)
+                    ) {
+                        if (isInCompare) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Check,
+                                    contentDescription = strings.addMenuInCompare,
+                                    tint = MaterialTheme.colorScheme.onSecondary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -347,29 +393,8 @@ internal fun WeeklyWatchDigestCard(
                         )
                     }
 
-                    FilledTonalButton(
-                        onClick = onRefresh,
-                        enabled = !isRefreshing,
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("library_digest_refresh_btn")
-                    ) {
-                        if (isRefreshing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(15.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = strings.weeklyDigestScanNow,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(strings.weeklyDigestScanNow, maxLines = 1)
+                    if (isRefreshing) {
+                        CinemaWaveIndicator(compact = true)
                     }
                 }
 

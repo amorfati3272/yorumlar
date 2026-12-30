@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,10 +52,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.local.AggregatedCommentEntity
 import com.example.data.local.MediaItemEntity
 import com.example.data.network.DiscoverCatalog
 import com.example.i18n.LocalAppStrings
+import com.example.ui.components.EditorialCycleTitle
+import com.example.ui.components.EditorialStickyHeaderBar
+import com.example.ui.components.EditorialTabBackdrop
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -88,6 +98,7 @@ fun CommentGameScreen(
     onFetchMoreQuestions: () -> Unit,
     onTranslateComment: (AggregatedCommentEntity) -> Unit,
     onOpenMediaByTitle: (String) -> Unit,
+    headerTitleOnRight: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -148,50 +159,42 @@ fun CommentGameScreen(
 
     val selectedMode = activeMode
     val listState = rememberLazyListState()
+    val showHubStickyHeader by remember(selectedMode) {
+        derivedStateOf { selectedMode == null && listState.firstVisibleItemIndex > 0 }
+    }
+    val isTr = strings.navDiscover == "Keşfet"
+    val (gameMod, gameMain) = if (headerTitleOnRight) {
+        if (isTr) "Sinema" to "Oyunları" else "Cinema" to "Games"
+    } else {
+        if (isTr) "Oyunları" to "Sinema" else "Games" to "Cinema"
+    }
 
     LaunchedEffect(selectedMode) {
         listState.scrollToItem(0)
     }
 
-    Box(
-        modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter
-    ) {
+    EditorialTabBackdrop(modifier = modifier) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = 860.dp)
+                .fillMaxSize()
+        ) {
         LazyColumn(
             state = listState,
             modifier = Modifier
-                .widthIn(max = 720.dp)
                 .fillMaxSize()
                 .testTag("game_screen_list"),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             if (selectedMode == null) {
                 item(key = "hub_header") {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.SportsEsports,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(26.dp)
-                            )
-                            Text(
-                                text = strings.gameTitle,
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = strings.gameSubtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    EditorialCycleTitle(
+                        modifierText = gameMod,
+                        mainTitle = gameMain,
+                        alignRight = headerTitleOnRight,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
                 // Featured Full-Width Daily 5 Hero Tile
@@ -432,6 +435,23 @@ fun CommentGameScreen(
                     }
                 }
             }
+        }
+        AnimatedVisibility(
+            visible = showHubStickyHeader,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            EditorialStickyHeaderBar(
+                modifierText = gameMod,
+                mainTitle = gameMain,
+                alignRight = headerTitleOnRight,
+                cycleKey = "game_hub",
+                onTitleClick = {},
+                switchContentDescription = "",
+                actions = {}
+            )
+        }
         }
     }
 }

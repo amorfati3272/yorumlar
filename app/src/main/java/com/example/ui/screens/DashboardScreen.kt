@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,6 +25,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,28 +41,37 @@ import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -70,7 +84,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.local.AggregatedCommentEntity
 import com.example.data.local.MediaItemEntity
@@ -83,6 +101,15 @@ import com.example.i18n.LocalAppStrings
 import com.example.ui.components.CinemaEmptyStateCard
 import com.example.ui.components.CloudflarePendingStrip
 import com.example.ui.components.CommentCard
+import com.example.ui.components.EditorialCycleTitle
+import com.example.ui.components.EditorialHeaderHintPill
+import com.example.ui.components.EditorialIconActionButton
+import com.example.ui.components.EditorialPullToRefreshBox
+import com.example.ui.components.EditorialSectionHeader
+import com.example.ui.components.EditorialSegmentItem
+import com.example.ui.components.EditorialSegmentedBar
+import com.example.ui.components.EditorialStickyHeaderBar
+import com.example.ui.components.EditorialTabBackdrop
 import com.example.ui.components.LiveScanProgressCard
 import com.example.ui.theme.SentimentNegative
 import com.example.ui.theme.SentimentNeutral
@@ -90,6 +117,8 @@ import com.example.ui.theme.SentimentPositive
 import com.example.ui.theme.StatusCloudflare
 import com.example.ui.viewmodel.AiAnalysisUiState
 import com.example.ui.viewmodel.ScanProgress
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.random.Random
 
 private data class PulseTitleItem(
@@ -98,6 +127,7 @@ private data class PulseTitleItem(
     val posterUrl: String
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
     searchQuery: String,
@@ -129,16 +159,33 @@ fun DashboardScreen(
     onCustomLinkClick: () -> Unit,
     onAnalyzeClick: (List<AggregatedCommentEntity>) -> Unit,
     onSolveCloudflareTask: (CloudflareChallengeTask) -> Unit,
+    headerTitleOnRight: Boolean = true,
+    hasSeenHeaderCycleHint: Boolean = true,
+    onDismissHeaderCycleHint: () -> Unit = {},
+    isRepairingDomains: Boolean = false,
+    onRepairFailingDomains: ((List<String>) -> Unit)? = null,
+    onVerifyAllCloudflareTasks: ((List<CloudflareChallengeTask>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
     var feedMode by rememberSaveable { mutableStateOf("HIGHLIGHTS") } // HIGHLIGHTS (Featured), FOR_YOU, DISCOVER (Random)
+    var selectedSort by rememberSaveable { mutableStateOf("NEWEST") } // NEWEST, DETAILED, SENTIMENT
+    var showSearchBar by rememberSaveable { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
+    val isSearchVisible = showSearchBar || searchQuery.isNotBlank()
     var selectedGroup by remember { mutableStateOf("ALL") } // ALL, FAVORITES, STREAMING, COMMUNITY, CUSTOM
     var selectedSentiment by remember { mutableStateOf("ALL") }
     var selectedPlatform by remember { mutableStateOf("ALL") }
     var showAllTitles by remember { mutableStateOf(false) }
     var showSeenHistory by remember { mutableStateOf(false) }
     var shuffleSeed by remember { mutableStateOf(1) }
+
+    LaunchedEffect(showSearchBar) {
+        if (showSearchBar) {
+            delay(80L)
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
 
     val trackedTitlesLower = remember(mediaLibrary) {
         mediaLibrary
@@ -223,6 +270,7 @@ fun DashboardScreen(
         visibleComments,
         searchQuery,
         feedMode,
+        selectedSort,
         trackedTitlesLower,
         selectedGroup,
         selectedSentiment,
@@ -271,7 +319,7 @@ fun DashboardScreen(
             matchesGroup && matchesSentiment && matchesPlatform && matchesQuery
         }
 
-        if (searchQuery.isBlank() && feedMode == "DISCOVER" && selectedGroup != "FAVORITES") {
+        val preSorted = if (searchQuery.isBlank() && feedMode == "DISCOVER" && selectedGroup != "FAVORITES" && selectedSort == "NEWEST") {
             val rotated = if (!showSeenHistory) {
                 val unseen = base.filterNot { it.isSeenInFeed }
                 if (unseen.isNotEmpty()) unseen else base
@@ -301,6 +349,16 @@ fun DashboardScreen(
         } else {
             base
         }
+
+        when (selectedSort) {
+            "DETAILED" -> preSorted.sortedByDescending { it.content.length }
+            "SENTIMENT" -> preSorted.sortedByDescending { it.sentimentScore }
+            else -> if (feedMode == "DISCOVER" && searchQuery.isBlank() && selectedGroup != "FAVORITES") {
+                preSorted
+            } else {
+                preSorted.sortedByDescending { it.commentTimestamp }
+            }
+        }
     }
 
     val posCount = filteredComments.count { it.sentimentLabel == "POSITIVE" }
@@ -308,189 +366,214 @@ fun DashboardScreen(
     val negCount = filteredComments.count { it.sentimentLabel == "NEGATIVE" }
     val analyzedTotal = (posCount + neuCount + negCount).coerceAtLeast(1)
 
-    Box(
-        modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter
-    ) {
-        LazyColumn(
-            modifier = Modifier
-                .widthIn(max = 720.dp)
-                .fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+    val isTr = strings.navDiscover == "Keşfet"
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val showStickyHeader by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 }
+    }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val isRefreshingNow = isFetchingRandom || isRefreshingDigest
+    var awaitingPullFeedback by remember { mutableStateOf(false) }
+    var countBeforePull by remember { mutableStateOf(0) }
+    var wasRefreshing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isRefreshingNow, comments.size) {
+        if (wasRefreshing && !isRefreshingNow && awaitingPullFeedback) {
+            awaitingPullFeedback = false
+            val added = (comments.size - countBeforePull).coerceAtLeast(0)
+            val msg = if (added > 0) {
+                if (isTr) "+$added yeni yorum yüklendi" else "+$added new comments loaded"
+            } else {
+                if (isTr) "Yeni yorum bulunamadı" else "No new comments found"
+            }
+            snackbarHostState.showSnackbar(msg)
+        }
+        wasRefreshing = isRefreshingNow
+    }
+
+    val modeModifier = when (feedMode) {
+        "FOR_YOU" -> if (isTr) "Sana Özel" else if (headerTitleOnRight) "Tracked" else "For You"
+        "DISCOVER" -> if (isTr) "Rastgele" else "Random"
+        else -> if (isTr) "Öne Çıkan" else "Featured"
+    }
+    val modeCycleIndex = when (feedMode) {
+        "FOR_YOU" -> 1
+        "DISCOVER" -> 2
+        else -> 0
+    }
+    val onCycleFeedMode: () -> Unit = {
+        onDismissHeaderCycleHint()
+        feedMode = when (feedMode) {
+            "HIGHLIGHTS" -> "FOR_YOU"
+            "FOR_YOU" -> "DISCOVER"
+            else -> "HIGHLIGHTS"
+        }
+        if (searchQuery.isNotBlank()) onSearchQueryChange("")
+    }
+    val actionButtons: @Composable () -> Unit = {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Top Brand Header + Compact Custom Link + Reveal Titles + Refresh Button
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = strings.appName,
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Text(
-                            text = if (isFetchingRandom || isScanning || isRefreshingDigest) {
-                                strings.fetchingRandomFeed
-                            } else {
-                                "${filteredComments.size} ${strings.commentsFound}"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+            EditorialIconActionButton(
+                icon = if (isSearchVisible) Icons.Outlined.Clear else Icons.Outlined.Search,
+                contentDescription = if (isSearchVisible) strings.cancel else (if (isTr) "Yorumlarda ara" else "Search comments"),
+                isActive = isSearchVisible,
+                onClick = {
+                    if (isSearchVisible) {
+                        onSearchQueryChange("")
+                        showSearchBar = false
+                    } else {
+                        showSearchBar = true
                     }
+                },
+                modifier = Modifier.testTag("dashboard_search_toggle_btn")
+            )
+            EditorialIconActionButton(
+                icon = Icons.Outlined.AddLink,
+                contentDescription = strings.customLink,
+                onClick = onCustomLinkClick,
+                modifier = Modifier.testTag("dashboard_custom_link_button")
+            )
+            if (searchQuery.isBlank() && feedMode == "DISCOVER" && visibleComments.isNotEmpty()) {
+                EditorialIconActionButton(
+                    icon = if (showAllTitles) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                    contentDescription = if (showAllTitles) strings.hideAllTitles else strings.showAllTitles,
+                    isActive = showAllTitles,
+                    onClick = { showAllTitles = !showAllTitles },
+                    modifier = Modifier.testTag("dashboard_toggle_titles_btn")
+                )
+            }
+        }
+    }
+
+    EditorialTabBackdrop(modifier = modifier) {
+        EditorialPullToRefreshBox(
+            isRefreshing = isRefreshingNow,
+            onRefresh = {
+                if (!isFetchingRandom && !isScanning && !isRefreshingDigest) {
+                    countBeforePull = comments.size
+                    awaitingPullFeedback = true
+                    if (feedMode == "FOR_YOU") {
+                        onRefreshForYou()
+                    } else {
+                        val visibleToMarkSeen = if (searchQuery.isBlank() && selectedGroup != "FAVORITES") {
+                            filteredComments.map { it.id }
+                        } else emptyList()
+                        showSeenHistory = false
+                        shuffleSeed++
+                        onDiscoverRandomComments(visibleToMarkSeen)
+                    }
+                }
+            },
+            modifier = Modifier
+                .widthIn(max = 860.dp)
+                .fillMaxSize()
+        ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("dashboard_list"),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            // Editorial Masthead (right-aligned by default, configurable in Settings)
+            item {
+                val titleBlock: @Composable (Modifier) -> Unit = { titleModifier ->
+                    EditorialCycleTitle(
+                        modifierText = modeModifier,
+                        mainTitle = if (isTr) "Yorumlar" else "Comments",
+                        alignRight = headerTitleOnRight,
+                        cycleCount = 3,
+                        activeCycleIndex = modeCycleIndex,
+                        cycleKey = feedMode,
+                        switchContentDescription = if (isTr) "Akış modunu değiştir" else "Switch feed mode",
+                        onClick = onCycleFeedMode,
+                        titleTestTag = "dashboard_mode_cycle_btn",
+                        modifier = titleModifier
+                    )
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
-                            onClick = onCustomLinkClick,
-                            modifier = Modifier.testTag("dashboard_custom_link_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.AddLink,
-                                contentDescription = strings.customLink,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (searchQuery.isBlank() && feedMode == "DISCOVER" && visibleComments.isNotEmpty()) {
-                            IconButton(
-                                onClick = { showAllTitles = !showAllTitles },
-                                modifier = Modifier.testTag("dashboard_toggle_titles_btn")
-                            ) {
-                                Icon(
-                                    imageVector = if (showAllTitles) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                    contentDescription = if (showAllTitles) strings.hideAllTitles else strings.showAllTitles,
-                                    tint = if (showAllTitles) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        FilledTonalButton(
-                            onClick = {
-                                if (feedMode == "FOR_YOU") {
-                                    onRefreshForYou()
-                                } else {
-                                    val visibleToMarkSeen = if (searchQuery.isBlank() && selectedGroup != "FAVORITES") {
-                                        filteredComments.map { it.id }
-                                    } else emptyList()
-                                    showSeenHistory = false
-                                    shuffleSeed++
-                                    onDiscoverRandomComments(visibleToMarkSeen)
-                                }
-                            },
-                            enabled = !isFetchingRandom && !isScanning && !isRefreshingDigest,
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("dashboard_random_feed_btn")
-                        ) {
-                            if (isFetchingRandom || isRefreshingDigest) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = if (feedMode == "DISCOVER") Icons.Outlined.Shuffle else Icons.Outlined.Refresh,
-                                    contentDescription = if (feedMode == "DISCOVER") strings.randomFeedButton else strings.discoverRefresh,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (feedMode == "DISCOVER") strings.randomFeedButton else strings.discoverRefresh,
-                                maxLines = 1
-                            )
+                        if (headerTitleOnRight) {
+                            actionButtons()
+                            titleBlock(Modifier.weight(1f).padding(start = 8.dp))
+                        } else {
+                            titleBlock(Modifier.weight(1f).padding(end = 8.dp))
+                            actionButtons()
                         }
                     }
+                    EditorialHeaderHintPill(
+                        visible = !hasSeenHeaderCycleHint,
+                        text = if (isTr) "Modları değiştirmek için başlığa dokun" else "Tap the header to switch view",
+                        alignRight = headerTitleOnRight,
+                        onDismiss = onDismissHeaderCycleHint
+                    )
                 }
             }
 
-            // #2 Feed Modes Segmented Selector: Rastgele Keşif | Sana Özel | Öne Çıkanlar
-            item(key = "feed_mode_bar") {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
+            // Collapsible Comments Search Input
+            item(key = "dashboard_search_bar") {
+                AnimatedVisibility(
+                    visible = isSearchVisible,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
                 ) {
-                    Row(
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchQueryChange,
+                        placeholder = {
+                            Text(
+                                text = if (isTr) "Dizi, film veya yorum içinde ara…" else "Search show, movie, or comment…",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotBlank()) {
+                                IconButton(
+                                    onClick = { onSearchQueryChange("") },
+                                    modifier = Modifier.testTag("dashboard_search_clear_btn")
+                                ) {
+                                    Icon(Icons.Outlined.Clear, contentDescription = strings.cancel)
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        val modes = listOf(
-                            Triple("HIGHLIGHTS", strings.feedModeHighlights, Icons.Outlined.AutoAwesome),
-                            Triple("FOR_YOU", strings.feedModeForYou, Icons.Outlined.Movie),
-                            Triple("DISCOVER", strings.feedModeDiscover, Icons.Outlined.Shuffle)
-                        )
-                        modes.forEach { (key, label, icon) ->
-                            val selected = feedMode == key && searchQuery.isBlank()
-                            Surface(
-                                onClick = {
-                                    feedMode = key
-                                    if (searchQuery.isNotBlank()) onSearchQueryChange("")
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("feed_mode_$key")
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(horizontal = 6.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = null,
-                                        tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
+                            .focusRequester(searchFocusRequester)
+                            .testTag("dashboard_search_input")
+                    )
                 }
             }
 
-            // #3 "Günün Nabzı" Pulse Strip (Airing Today + Most Discussed Titles)
+            // "Günün Nabzı" Pulse Strip with Explore-style accent header
             if (airingToday.isNotEmpty() || pulseTitles.isNotEmpty()) {
                 item(key = "feed_pulse_strip") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.LocalFireDepartment,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = strings.feedPulseTitle,
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        EditorialSectionHeader(
+                            title = strings.feedPulseTitle,
+                            accentColor = MaterialTheme.colorScheme.secondary,
+                            trailingText = "${(airingToday.take(4).size + pulseTitles.size)}"
+                        )
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -520,7 +603,9 @@ fun DashboardScreen(
                                             text = "${ep.showTitle} • ${ep.episodeCode}",
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                             color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            maxLines = 1
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 176.dp)
                                         )
                                     }
                                 }
@@ -579,7 +664,9 @@ fun DashboardScreen(
                                             text = item.title,
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                                             color = if (isFocused) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 168.dp)
                                         )
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
@@ -626,14 +713,17 @@ fun DashboardScreen(
                 }
             }
 
-            // Status / Scan feedback banner + Compact Collapsible Cloudflare Strip
-            if (!statusMessage.isNullOrBlank() || pendingCloudflareTasks.isNotEmpty()) {
+            // Status / Scan feedback banner + Compact Collapsible Cloudflare Strip + Repair Diagnostics
+            if (!statusMessage.isNullOrBlank() || pendingCloudflareTasks.isNotEmpty() || lastScanReports.isNotEmpty()) {
                 item {
                     DashboardScanFeedbackStrip(
                         statusMessage = statusMessage,
                         pendingCloudflareTasks = pendingCloudflareTasks,
                         lastScanReports = lastScanReports,
-                        onSolveCloudflareTask = onSolveCloudflareTask
+                        onSolveCloudflareTask = onSolveCloudflareTask,
+                        isRepairingDomains = isRepairingDomains,
+                        onRepairFailingDomains = onRepairFailingDomains,
+                        onVerifyAllCloudflareTasks = onVerifyAllCloudflareTasks
                     )
                 }
             }
@@ -652,8 +742,9 @@ fun DashboardScreen(
                         SourceGroups.CUSTOM to strings.groupCustom
                     )
                     items(groupTabs) { (key, label) ->
+                        val isSelected = selectedGroup == key
                         FilterChip(
-                            selected = selectedGroup == key,
+                            selected = isSelected,
                             onClick = {
                                 selectedGroup = key
                                 selectedPlatform = "ALL"
@@ -667,7 +758,26 @@ fun DashboardScreen(
                                     )
                                 }
                             } else null,
-                            label = { Text(label) },
+                            label = {
+                                Text(
+                                    text = label,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                )
+                            },
+                            shape = RoundedCornerShape(50),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = isSelected,
+                                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                            ),
                             modifier = Modifier.testTag("dashboard_group_tab_$key")
                         )
                     }
@@ -686,6 +796,18 @@ fun DashboardScreen(
                                 label = {
                                     Text(if (showSeenHistory) strings.feedShowAllHistory else strings.feedUnseenOnly)
                                 },
+                                shape = RoundedCornerShape(50),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = showSeenHistory,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                    selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                                ),
                                 modifier = Modifier.testTag("dashboard_seen_history_toggle")
                             )
                         }
@@ -735,13 +857,39 @@ fun DashboardScreen(
                 }
             }
 
-            // Sentiment & Platform filter chips
+            // Sentiment, Sort & Platform filter chips
             if (visibleComments.isNotEmpty()) {
                 item {
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
+                        val sortChips = listOf(
+                            "NEWEST" to (if (isTr) "En Yeni" else "Newest"),
+                            "DETAILED" to (if (isTr) "En Detaylı" else "Most Detailed"),
+                            "SENTIMENT" to (if (isTr) "En Olumlu" else "Top Sentiment")
+                        )
+                        items(sortChips) { (key, label) ->
+                            val isSelected = selectedSort == key
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { selectedSort = key },
+                                label = { Text(label, maxLines = 1, softWrap = false) },
+                                shape = RoundedCornerShape(50),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = isSelected,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                    selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                                ),
+                                modifier = Modifier.testTag("dashboard_sort_$key")
+                            )
+                        }
                         val sentimentChips = listOf(
                             "ALL" to strings.allSentiments,
                             "POSITIVE" to strings.positive,
@@ -749,26 +897,65 @@ fun DashboardScreen(
                             "NEGATIVE" to strings.negative
                         )
                         items(sentimentChips) { (key, label) ->
+                            val isSelected = selectedSentiment == key
                             FilterChip(
-                                selected = selectedSentiment == key,
+                                selected = isSelected,
                                 onClick = { selectedSentiment = key },
-                                label = { Text(label) }
+                                label = { Text(label, maxLines = 1, softWrap = false) },
+                                shape = RoundedCornerShape(50),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = isSelected,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                    selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                                )
                             )
                         }
                         item {
+                            val isAllPlatform = selectedPlatform == "ALL"
                             FilterChip(
-                                selected = selectedPlatform == "ALL",
+                                selected = isAllPlatform,
                                 onClick = { selectedPlatform = "ALL" },
-                                label = { Text(strings.allPlatforms) }
+                                label = { Text(strings.allPlatforms, maxLines = 1, softWrap = false) },
+                                shape = RoundedCornerShape(50),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = isAllPlatform,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                    selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                                )
                             )
                         }
                         items(availablePlatforms) { platform ->
+                            val isSelected = selectedPlatform == platform
                             FilterChip(
-                                selected = selectedPlatform == platform,
+                                selected = isSelected,
                                 onClick = {
-                                    selectedPlatform = if (selectedPlatform == platform) "ALL" else platform
+                                    selectedPlatform = if (isSelected) "ALL" else platform
                                 },
-                                label = { Text(platform) }
+                                label = { Text(platform, maxLines = 1, softWrap = false) },
+                                shape = RoundedCornerShape(50),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = isSelected,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                    selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                                )
                             )
                         }
                     }
@@ -807,6 +994,165 @@ fun DashboardScreen(
                     )
                 }
             }
+        }
+        AnimatedVisibility(
+            visible = showStickyHeader,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            EditorialStickyHeaderBar(
+                modifierText = modeModifier,
+                mainTitle = if (isTr) "Yorumlar" else "Comments",
+                alignRight = headerTitleOnRight,
+                cycleKey = feedMode,
+                onTitleClick = onCycleFeedMode,
+                switchContentDescription = if (isTr) "Akış modunu değiştir" else "Switch feed mode",
+                titleTestTag = "dashboard_sticky_mode_btn",
+                stickyFooter = {
+                    LazyRow(
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val groupTabs = listOf(
+                            "ALL" to strings.groupAll,
+                            "FAVORITES" to "${strings.favoritesFilter} ($favoriteCommentCount)",
+                            SourceGroups.STREAMING to "${strings.groupStreaming} ($streamingCommentCount)",
+                            SourceGroups.COMMUNITY to "${strings.groupCommunity} ($communityCommentCount)",
+                            SourceGroups.CUSTOM to strings.groupCustom
+                        )
+                        items(groupTabs, key = { "sticky_grp_${it.first}" }) { (key, label) ->
+                            val isSelected = selectedGroup == key
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    selectedGroup = key
+                                    selectedPlatform = "ALL"
+                                },
+                                label = {
+                                    Text(
+                                        text = label,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                    )
+                                },
+                                shape = RoundedCornerShape(50),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = isSelected,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                    selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                                ),
+                                modifier = Modifier.testTag("dashboard_sticky_group_$key")
+                            )
+                        }
+                        if (visibleComments.isNotEmpty()) {
+                            val sortChips = listOf(
+                                "NEWEST" to (if (isTr) "En Yeni" else "Newest"),
+                                "DETAILED" to (if (isTr) "En Detaylı" else "Most Detailed"),
+                                "SENTIMENT" to (if (isTr) "En Olumlu" else "Top Sentiment")
+                            )
+                            items(sortChips, key = { "sticky_sort_${it.first}" }) { (key, label) ->
+                                val isSelected = selectedSort == key
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { selectedSort = key },
+                                    label = { Text(label, maxLines = 1, softWrap = false) },
+                                    shape = RoundedCornerShape(50),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = isSelected,
+                                        borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                        selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                                    ),
+                                    modifier = Modifier.testTag("dashboard_sticky_sort_$key")
+                                )
+                            }
+                            val sentimentChips = listOf(
+                                "POSITIVE" to strings.positive,
+                                "NEUTRAL" to strings.neutral,
+                                "NEGATIVE" to strings.negative
+                            )
+                            items(sentimentChips, key = { "sticky_sent_${it.first}" }) { (key, label) ->
+                                val isSelected = selectedSentiment == key
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = {
+                                        selectedSentiment = if (isSelected) "ALL" else key
+                                    },
+                                    label = { Text(label, maxLines = 1, softWrap = false) },
+                                    shape = RoundedCornerShape(50),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = isSelected,
+                                        borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                        selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                                    ),
+                                    modifier = Modifier.testTag("dashboard_sticky_sentiment_$key")
+                                )
+                            }
+                        }
+                    }
+                },
+                actions = {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        EditorialIconActionButton(
+                            icon = if (isSearchVisible) Icons.Outlined.Clear else Icons.Outlined.Search,
+                            contentDescription = if (isSearchVisible) strings.cancel else (if (isTr) "Yorumlarda ara" else "Search comments"),
+                            isActive = isSearchVisible,
+                            onClick = {
+                                if (isSearchVisible) {
+                                    onSearchQueryChange("")
+                                    showSearchBar = false
+                                } else {
+                                    showSearchBar = true
+                                    coroutineScope.launch { listState.animateScrollToItem(0) }
+                                }
+                            }
+                        )
+                        EditorialIconActionButton(
+                            icon = Icons.Outlined.AddLink,
+                            contentDescription = strings.customLink,
+                            onClick = onCustomLinkClick
+                        )
+                        if (searchQuery.isBlank() && feedMode == "DISCOVER" && visibleComments.isNotEmpty()) {
+                            EditorialIconActionButton(
+                                icon = if (showAllTitles) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (showAllTitles) strings.hideAllTitles else strings.showAllTitles,
+                                isActive = showAllTitles,
+                                onClick = { showAllTitles = !showAllTitles }
+                            )
+                        }
+                    }
+                }
+            )
+        }
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        )
         }
     }
 }

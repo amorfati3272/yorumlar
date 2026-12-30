@@ -1,6 +1,8 @@
 package com.example.data.network
 
+import android.content.Context
 import android.webkit.CookieManager
+import android.webkit.WebSettings
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.Headers
@@ -11,9 +13,47 @@ import java.util.concurrent.TimeUnit
 
 object CloudflareCookieStore {
     const val USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+
+    @Volatile
+    private var runtimeUserAgent: String = USER_AGENT
+
+    val currentUserAgent: String
+        get() = runtimeUserAgent
+
+    fun init(context: Context) {
+        val appCtx = context.applicationContext ?: context
+        runCatching {
+            val defaultUa = WebSettings.getDefaultUserAgent(appCtx)
+            if (!defaultUa.isNullOrBlank()) {
+                runtimeUserAgent = defaultUa
+            }
+        }
+        runCatching {
+            CookieManager.getInstance()?.setAcceptCookie(true)
+        }
+        WebViewHtmlFetcher.init(appCtx)
+    }
 
     private val cookieLock = Any()
+
+    private fun cookieLookupUrlsForHost(host: String): List<String> {
+        val clean = host.lowercase()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore("/")
+            .substringBefore("?")
+            .trim()
+        if (clean.isBlank()) return emptyList()
+        val bare = clean.removePrefix("www.").removePrefix("m.")
+        val rootHost = ScraperUtils.rootDomainOf(clean)
+        return linkedSetOf<String>().apply {
+            add("https://$clean/")
+            if (bare.isNotBlank() && bare != clean) add("https://$bare/")
+            if (bare.isNotBlank() && !clean.startsWith("www.")) add("https://www.$bare/")
+            if (rootHost.isNotBlank()) add("https://$rootHost/")
+        }.toList()
+    }
 
     private val webViewCookieJar = object : CookieJar {
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
@@ -34,13 +74,7 @@ object CloudflareCookieStore {
                 runCatching {
                     val manager = CookieManager.getInstance() ?: return@runCatching emptyList()
                     val byName = LinkedHashMap<String, Cookie>()
-                    val rootHost = ScraperUtils.rootDomainOf(url.host)
-                    val urlsToQuery = buildList {
-                        if (rootHost.isNotBlank() && rootHost != url.host.lowercase()) {
-                            add("https://$rootHost/")
-                        }
-                        add(url.toString())
-                    }
+                    val urlsToQuery = (cookieLookupUrlsForHost(url.host) + url.toString()).distinct()
                     for (candidateUrl in urlsToQuery) {
                         val rawHeader = manager.getCookie(candidateUrl) ?: continue
                         rawHeader.split(";").forEach { part ->
@@ -86,7 +120,7 @@ object CloudflareCookieStore {
                     orig.url.host.startsWith("graphql.") ||
                     orig.url.host.startsWith("caching.graphql.")
                 if (orig.header("User-Agent") == null) {
-                    builder.header("User-Agent", USER_AGENT)
+                    builder.header("User-Agent", runtimeUserAgent)
                 }
                 if (orig.header("Accept") == null) {
                     builder.header(
@@ -105,21 +139,28 @@ object CloudflareCookieStore {
                 }
                 chain.proceed(builder.build())
             }
+            .addNetworkInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                val location = response.header("Location")
+                if (response.isRedirect && location != null && location.startsWith("http://", ignoreCase = true)) {
+                    response.newBuilder()
+                        .header("Location", "https://" + location.substring(7))
+                        .build()
+                } else {
+                    response
+                }
+            }
             .addInterceptor(logging)
             .build()
     }
 
     fun hasClearanceCookie(domain: String): Boolean {
         val manager = runCatching { CookieManager.getInstance() }.getOrNull() ?: return false
-        val cleanDomain = domain.removePrefix("https://").removePrefix("http://").substringBefore("/")
-        val rootDomain = ScraperUtils.rootDomainOf(cleanDomain)
-        val directHeader = manager.getCookie("https://$cleanDomain").orEmpty()
-        if (directHeader.contains("cf_clearance=", ignoreCase = true)) return true
-        if (rootDomain.isNotBlank() && !rootDomain.equals(cleanDomain, ignoreCase = true)) {
-            val rootHeader = manager.getCookie("https://$rootDomain").orEmpty()
-            if (rootHeader.contains("cf_clearance=", ignoreCase = true)) return true
+        return cookieLookupUrlsForHost(domain).any { candidate ->
+            val header = manager.getCookie(candidate).orEmpty()
+            header.contains("cf_clearance=", ignoreCase = true) ||
+                header.contains("__cf_bm=", ignoreCase = true)
         }
-        return false
     }
 
     private val TITLE_REGEX = Regex("(?is)<title[^>]*>(.*?)</title>")

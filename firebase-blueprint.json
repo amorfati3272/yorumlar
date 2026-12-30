@@ -170,6 +170,57 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SiteConfigRecord": {
+      "title": "SiteConfigRecord",
+      "description": "Declarative per-site HTML scraping & domain configuration record mirrored with /sites/configs/{siteId}.json.",
+      "type": "object",
+      "properties": {
+        "siteId": { "type": "string", "description": "Canonical lowercase site identifier matching document ID." },
+        "name": { "type": "string", "description": "Display name of the site (1..80 chars)." },
+        "sourceGroup": { "type": "string", "enum": ["STREAMING", "COMMUNITY", "CUSTOM"] },
+        "categories": { "type": "array", "description": "Bounded category tag list (<=12)." },
+        "activeDomain": { "type": "string", "description": "Current primary domain host." },
+        "candidateDomains": { "type": "array", "description": "Bounded mirror/fallback domains (<=20)." },
+        "protectionType": { "type": "string", "enum": ["NONE", "CLOUDFLARE"] },
+        "defaultEnabled": { "type": "boolean" },
+        "fetchMode": { "type": "string", "enum": ["STATIC_HTML", "WEBVIEW_CLICK_AND_SCROLL", "AJAX_GET", "AJAX_POST", "WP_REST", "DISQUS"] },
+        "searchMethod": { "type": "string", "enum": ["GET", "POST"] },
+        "searchPathTemplate": { "type": "string" },
+        "searchFormParam": { "type": "string" },
+        "resultLinkSelector": { "type": "string" },
+        "episodeLinkSelector": { "type": "string" },
+        "clickBeforeParseSelector": { "type": "string" },
+        "ajaxUrlTemplate": { "type": "string" },
+        "ajaxPostIdRegex": { "type": "string" },
+        "commentItemSelector": { "type": "string" },
+        "authorSelector": { "type": "string" },
+        "bodySelector": { "type": "string" },
+        "dateSelector": { "type": "string" },
+        "dateAttr": { "type": "string" },
+        "likesSelector": { "type": "string" },
+        "likesAttr": { "type": "string" },
+        "ratingSelector": { "type": "string" },
+        "spoilerSelector": { "type": "string" },
+        "nextPageSelector": { "type": "string" },
+        "stripSelectors": { "type": "array", "description": "Bounded CSS selectors to remove before body extraction (<=30)." },
+        "minCommentLength": { "type": "integer" },
+        "configVersion": { "type": "integer" },
+        "notes": { "type": "string" },
+        "contributorUid": { "type": "string", "description": "Firebase Auth UID of the contributor." },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "siteId", "name", "sourceGroup", "categories", "activeDomain", "candidateDomains",
+        "protectionType", "defaultEnabled", "fetchMode", "searchMethod", "searchPathTemplate",
+        "searchFormParam", "resultLinkSelector", "episodeLinkSelector", "clickBeforeParseSelector",
+        "ajaxUrlTemplate", "ajaxPostIdRegex", "commentItemSelector", "authorSelector", "bodySelector",
+        "dateSelector", "dateAttr", "likesSelector", "likesAttr", "ratingSelector", "spoilerSelector",
+        "nextPageSelector", "stripSelectors", "minCommentLength", "configVersion", "notes",
+        "contributorUid", "visibility", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -184,6 +235,12 @@
         "$ref": "#/entities/SiteCommentRecord"
       },
       "description": "Live shared comment entries partitioned per source site so each site's layout-specific metadata is preserved."
+    },
+    "/site_configs/{siteId}": {
+      "schema": {
+        "$ref": "#/entities/SiteConfigRecord"
+      },
+      "description": "Declarative per-site HTML scraping selectors and live domain mirror rules."
     }
   }
 }

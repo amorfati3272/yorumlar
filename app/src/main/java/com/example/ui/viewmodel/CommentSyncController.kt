@@ -14,8 +14,10 @@ import com.example.data.network.CloudflareChallengeTask
 import com.example.data.network.CloudflareCookieStore
 import com.example.data.network.CommentScraperEngine
 import com.example.data.network.DiscoverCatalog
+import com.example.data.network.DomainHealthChecker
 import com.example.data.network.SourceScanReport
 import com.example.i18n.AppLanguage
+import com.example.ui.components.isActualDomainFailure
 import com.example.ui.components.requiresCloudflareVerification
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -102,6 +104,7 @@ internal class CommentSyncController(
     val verificationQueue: StateFlow<VerificationQueueState> = _verificationQueue.asStateFlow()
 
     private var lastScanImdbId: String? = null
+    private val scannedTargetsByQuery = mutableMapOf<String, MutableSet<String>>()
 
     private val curatedRandomSeeds = listOf(
         RandomSeedTitle("Severance", "tt11280740"),
@@ -153,6 +156,7 @@ internal class CommentSyncController(
     fun clearReportsAndTasks() {
         _lastScanReports.value = emptyList()
         _pendingCloudflareTasks.value = emptyList()
+        scannedTargetsByQuery.clear()
     }
 
     fun discoverRandomFeedComments(
@@ -181,6 +185,10 @@ internal class CommentSyncController(
                 val hiddenLower = prefs.hiddenMediaTitles
                 val allExisting = commentDao.getAllOnce()
                 val existingIds = allExisting.map { it.id }.toSet()
+                val existingFingerprints = allExisting.map { CommentScraperEngine.commentFingerprint(it) }.toSet()
+                val existingSourcesByTitle = allExisting
+                    .groupBy { it.mediaTitle.trim().lowercase() }
+                    .mapValues { (_, list) -> list.map { it.sourceName.trim().lowercase() }.toSet() }
                 val recentlyUsedTitles = allExisting.map { it.mediaTitle.lowercase() }.toSet()
 
                 val visiblePool = combinedPool.filterNot { it.title.lowercase() in hiddenLower }
@@ -210,16 +218,24 @@ internal class CommentSyncController(
                     chosenMedia.map { seed ->
                         async {
                             runCatching {
+                                val alreadyHasSources = existingSourcesByTitle[seed.title.trim().lowercase()].orEmpty()
+                                val seedTargets = chosenTargets.filterNot { it.name.trim().lowercase() in alreadyHasSources }
+                                if (seedTargets.isEmpty()) return@async emptyList()
                                 val res = scraperEngine.scanTargetsForMedia(
                                     title = seed.title,
                                     episodeLabel = "",
-                                    targets = chosenTargets,
+                                    targets = seedTargets,
                                     traktClientId = prefs.traktClientId,
                                     tmdbApiKey = prefs.tmdbApiKey,
-                                    imdbId = seed.imdbId
+                                    imdbId = seed.imdbId,
+                                    existingCommentIds = existingIds,
+                                    existingCommentFingerprints = existingFingerprints
                                 )
                                 res.comments
-                                    .filterNot { it.id in existingIds }
+                                    .filterNot { c ->
+                                        c.id in existingIds ||
+                                            CommentScraperEngine.commentFingerprint(c) in existingFingerprints
+                                    }
                                     .filterNot { CommentScraperEngine.isNoiseOrBoilerplateComment(it.content) }
                                     .shuffled()
                                     .take(2)
@@ -370,7 +386,8 @@ internal class CommentSyncController(
     fun scanComments(
         titleOverride: String? = null,
         episodeOverride: String? = null,
-        imdbId: String? = null
+        imdbId: String? = null,
+        mediaType: String? = null
     ) {
         val title = (titleOverride ?: _searchQuery.value).trim()
         if (title.isBlank()) return
@@ -386,83 +403,144 @@ internal class CommentSyncController(
             _pendingCloudflareTasks.value = emptyList()
             try {
                 val allEnabled = targetDao.getEnabledOnce()
-                val (unverifiedCfTargets, readyTargets) = allEnabled.partition { it.requiresCloudflareVerification() }
+                    .filter { CommentScraperEngine.isTargetCompatibleWithMediaType(it, mediaType) }
                 val prefs = prefsRepo.preferences.first()
-                val encodedTitle = runCatching { java.net.URLEncoder.encode(title, "UTF-8") }.getOrDefault(title)
-                val preQueuedCfTasks = unverifiedCfTargets.map { target ->
-                    val cleanDomain = target.activeDomain.removePrefix("https://").removePrefix("http://").trimEnd('/')
-                    val searchPath = target.searchPathTemplate.replace("{query}", encodedTitle)
-                    CloudflareChallengeTask(
-                        targetId = target.id,
-                        targetName = target.name,
-                        domain = cleanDomain,
-                        challengeUrl = "https://$cleanDomain${if (searchPath.startsWith("/")) searchPath else "/"}",
-                        sourceGroup = target.sourceGroup
-                    )
-                }
-                val preQueuedCfReports = unverifiedCfTargets.map { target ->
-                    SourceScanReport(
-                        targetId = target.id,
-                        sourceName = target.name,
-                        sourceGroup = target.sourceGroup,
-                        commentCount = 0,
-                        needsCloudflare = true,
-                        error = "CF",
-                        resolvedDomain = target.activeDomain
-                    )
+                val isTr = prefs.language == AppLanguage.TR
+                val allExisting = commentDao.getAllOnce()
+                val existingIds = allExisting.map { it.id }.toSet()
+                val existingFingerprints = allExisting.map { CommentScraperEngine.commentFingerprint(it) }.toSet()
+
+                val normalizedEpisode = episode.ifBlank { "Genel" }
+                val queryKey = "${title.lowercase()}|${normalizedEpisode.lowercase()}"
+                val alreadyScannedIds = scannedTargetsByQuery[queryKey].orEmpty()
+                val alreadySavedSourceNames = allExisting
+                    .filter { c ->
+                        val titleMatches = c.mediaTitle.equals(title, ignoreCase = true)
+                        val epMatches = if (episode.isBlank()) {
+                            c.episodeLabel.isBlank() || c.episodeLabel.equals("Genel", ignoreCase = true)
+                        } else {
+                            c.episodeLabel.equals(episode, ignoreCase = true) ||
+                                c.episodeLabel.contains(episode, ignoreCase = true)
+                        }
+                        titleMatches && epMatches
+                    }
+                    .map { it.sourceName.trim().lowercase() }
+                    .toSet()
+
+                val targetsToScan = allEnabled.filterNot { target ->
+                    target.id in alreadyScannedIds || target.name.trim().lowercase() in alreadySavedSourceNames
                 }
 
-                _scanProgress.value = ScanProgress(0, readyTargets.size, 0, title)
+                if (targetsToScan.isEmpty()) {
+                    _isScanning.value = false
+                    _scanProgress.value = null
+                    setStatusMessage(
+                        if (isTr) "$title için uygun kaynaklar zaten tarandı • Yeni yorum yok"
+                        else "All eligible sources already scanned for $title • No new comments"
+                    )
+                    return@launch
+                }
+
+                _scanProgress.value = ScanProgress(0, targetsToScan.size, 0, title)
                 val result = scraperEngine.scanTargetsForMedia(
                     title = title,
                     episodeLabel = episode,
-                    targets = readyTargets,
+                    targets = targetsToScan,
                     traktClientId = prefs.traktClientId,
                     tmdbApiKey = prefs.tmdbApiKey,
                     imdbId = imdbId,
+                    mediaType = mediaType,
+                    existingCommentIds = existingIds,
+                    existingCommentFingerprints = existingFingerprints,
                     onSourceCompleted = { done, total, found ->
                         _scanProgress.value = ScanProgress(done, total, found, title)
                     }
                 )
 
-                val mergedCfTasks = (result.cloudflareTasks + preQueuedCfTasks).distinctBy { it.targetId }
-                val mergedReports = (result.reports + preQueuedCfReports).distinctBy { it.targetId }
+                val mergedCfTasks = result.cloudflareTasks.distinctBy { it.targetId }
+                val mergedReports = result.reports.distinctBy { it.targetId }
                 _lastScanReports.value = mergedReports
                 _pendingCloudflareTasks.value = mergedCfTasks
 
-                val now = System.currentTimeMillis()
-                result.reports.forEach { report ->
-                    val existing = readyTargets.find { it.id == report.targetId } ?: return@forEach
-                    val newDomain = report.resolvedDomain
-                    if (!newDomain.isNullOrBlank() && newDomain != existing.activeDomain) {
-                        targetDao.upsert(existing.copy(activeDomain = newDomain, status = "REDIRECTED", lastCheckedAt = now))
-                    } else if (report.needsCloudflare) {
-                        targetDao.upsert(
-                            existing.copy(
-                                status = "CLOUDFLARE",
-                                lastCheckedAt = now
-                            )
-                        )
-                    } else if (report.commentCount > 0) {
-                        targetDao.upsert(existing.copy(status = "ACTIVE", lastCheckedAt = now))
+                val coveredTargetIds = scannedTargetsByQuery.getOrPut(queryKey) { mutableSetOf() }
+                mergedReports.forEach { report ->
+                    if (!report.needsCloudflare && (report.commentCount > 0 || !isActualDomainFailure(report.error))) {
+                        coveredTargetIds.add(report.targetId)
                     }
                 }
 
-                val sharedPulled = onPullSharedComments(title, imdbId)
-                if (sharedPulled.isNotEmpty() && prefs.language == AppLanguage.TR) {
-                    autoTranslateBatchToTurkish(sharedPulled)
+                val now = System.currentTimeMillis()
+                result.reports.forEach { report ->
+                    val existing = allEnabled.find { it.id == report.targetId } ?: return@forEach
+                    val cleanResolved = DomainHealthChecker.cleanHost(report.resolvedDomain.orEmpty())
+                        .ifBlank { existing.activeDomain }
+                    val domainChanged = cleanResolved.isNotBlank() &&
+                        !cleanResolved.equals(existing.activeDomain, ignoreCase = true)
+                    val hasCfCookieNow = CloudflareCookieStore.hasClearanceCookie(cleanResolved)
+
+                    when {
+                        report.needsCloudflare -> {
+                            targetDao.upsert(
+                                existing.copy(
+                                    activeDomain = cleanResolved,
+                                    protectionType = "CLOUDFLARE",
+                                    status = "CLOUDFLARE",
+                                    hasValidCfCookie = hasCfCookieNow,
+                                    lastCheckedAt = now
+                                )
+                            )
+                        }
+                        report.commentCount > 0 || !isActualDomainFailure(report.error) -> {
+                            val wasBlockedOrShifted = domainChanged ||
+                                existing.status == "CLOUDFLARE" ||
+                                existing.status == "OFFLINE" ||
+                                existing.status == "UNKNOWN"
+                            if (wasBlockedOrShifted || report.commentCount > 0) {
+                                val nextStatus = if (domainChanged) "REDIRECTED" else "ACTIVE"
+                                targetDao.upsert(
+                                    existing.copy(
+                                        activeDomain = cleanResolved,
+                                        status = nextStatus,
+                                        hasValidCfCookie = existing.hasValidCfCookie ||
+                                            existing.protectionType.equals("CLOUDFLARE", ignoreCase = true) ||
+                                            hasCfCookieNow,
+                                        lastCheckedAt = now
+                                    )
+                                )
+                            }
+                        }
+                        else -> {
+                            val lowerErr = report.error.orEmpty().lowercase()
+                            if (lowerErr.contains("unable to resolve") ||
+                                lowerErr.contains("unknownhost") ||
+                                lowerErr.contains("blocked/seized") ||
+                                lowerErr.contains("unreachable")
+                            ) {
+                                targetDao.upsert(
+                                    existing.copy(
+                                        activeDomain = cleanResolved,
+                                        status = "OFFLINE",
+                                        lastCheckedAt = now
+                                    )
+                                )
+                            }
+                        }
+                    }
                 }
 
-                if (result.comments.isNotEmpty()) {
-                    commentDao.insertIgnore(result.comments)
-                    onUploadScrapedComments(result.comments, imdbId)
-                    if (prefs.language == AppLanguage.TR) autoTranslateBatchToTurkish(result.comments)
-                    runSentimentForBatch(result.comments, title, episode.ifBlank { "Genel" })
+                val newComments = result.comments.filter { comment ->
+                    comment.id !in existingIds &&
+                        CommentScraperEngine.commentFingerprint(comment) !in existingFingerprints
                 }
 
-                val isTr = prefs.language == AppLanguage.TR
+                // End scanning progress UI immediately before AI analysis & background cloud sync
+                _isScanning.value = false
+                _scanProgress.value = null
+
                 val cfCount = mergedCfTasks.size
-                val failedCount = result.reports.count { !it.needsCloudflare && it.commentCount == 0 && !it.error.isNullOrBlank() }
+                val failedCount = result.reports.count {
+                    !it.needsCloudflare && it.commentCount == 0 && isActualDomainFailure(it.error)
+                }
                 val localizedNote = if (result.turkishTitle.isNotBlank() &&
                     result.originalTitle.isNotBlank() &&
                     !result.turkishTitle.equals(result.originalTitle, ignoreCase = true)
@@ -474,19 +552,41 @@ internal class CommentSyncController(
                     if (isTr) {
                         buildString {
                             append(localizedNote)
-                            append("${result.sourcesScanned} kaynak tarandı • ${result.comments.size} yorum bulundu")
-                            if (failedCount > 0) append(" • $failedCount kaynak yanıt vermedi")
+                            append("${result.sourcesScanned} kaynak tarandı • ")
+                            if (newComments.isNotEmpty()) {
+                                append("${newComments.size} yeni yorum bulundu")
+                            } else {
+                                append("Yeni yorum bulunamadı")
+                            }
+                            if (failedCount > 0) append(" • $failedCount kaynakta bağlantı hatası")
                             if (cfCount > 0) append(" • $cfCount Cloudflare doğrulaması bekliyor")
                         }
                     } else {
                         buildString {
                             append(localizedNote)
-                            append("Scanned ${result.sourcesScanned} sources • ${result.comments.size} comments found")
-                            if (failedCount > 0) append(" • $failedCount sources returned 0/error")
+                            append("Scanned ${result.sourcesScanned} sources • ")
+                            if (newComments.isNotEmpty()) {
+                                append("${newComments.size} new comments found")
+                            } else {
+                                append("No new comments found")
+                            }
+                            if (failedCount > 0) append(" • $failedCount domain errors")
                             if (cfCount > 0) append(" • $cfCount awaiting Cloudflare verification")
                         }
                     }
                 )
+
+                val sharedPulled = onPullSharedComments(title, imdbId)
+                if (sharedPulled.isNotEmpty() && prefs.language == AppLanguage.TR) {
+                    autoTranslateBatchToTurkish(sharedPulled)
+                }
+
+                if (newComments.isNotEmpty()) {
+                    commentDao.insertIgnore(newComments)
+                    onUploadScrapedComments(newComments, imdbId)
+                    if (prefs.language == AppLanguage.TR) autoTranslateBatchToTurkish(newComments)
+                    runSentimentForBatch(newComments, title, normalizedEpisode)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -570,6 +670,18 @@ internal class CommentSyncController(
     fun openCloudflareForTarget(target: ScrapingTargetEntity) {
         _verificationQueue.value = VerificationQueueState()
         _activeCloudflareTask.value = targetToVerificationTask(target)
+    }
+
+    fun startVerificationTasksForPending(tasks: List<CloudflareChallengeTask>) {
+        val cleanTasks = tasks.distinctBy { it.targetId }
+        if (cleanTasks.isEmpty()) return
+        _verificationQueue.value = VerificationQueueState(
+            tasks = cleanTasks,
+            currentIndex = 0,
+            completedCount = 0,
+            skippedCount = 0
+        )
+        _activeCloudflareTask.value = cleanTasks.first()
     }
 
     fun startVerificationTasks(targets: List<ScrapingTargetEntity>) {
@@ -685,17 +797,26 @@ internal class CommentSyncController(
                     )
                     return@launch
                 }
-                val hasCookieNow = CloudflareCookieStore.hasClearanceCookie(match.activeDomain)
-                val looksRealAutoLoad = renderedHtml != null && renderedHtml.length >= 2_000
-                val isVerifiedNow = if (match.protectionType.equals("CLOUDFLARE", ignoreCase = true) && !wasInQueue) {
-                    hasCookieNow || looksRealAutoLoad
-                } else {
-                    true
-                }
+                val finalHost = DomainHealthChecker.cleanHost(
+                    runCatching { java.net.URI(finalUrl ?: task.challengeUrl).host.orEmpty() }.getOrDefault("")
+                )
+                val useFinalHost = finalHost.isNotBlank() &&
+                    !finalHost.equals(match.activeDomain, ignoreCase = true) &&
+                    DomainHealthChecker.matchesBrandStem(match.activeDomain, match.name, finalHost, renderedHtml.orEmpty())
+                val updatedDomain = if (useFinalHost) finalHost else match.activeDomain
+                val hasCookieNow = CloudflareCookieStore.hasClearanceCookie(updatedDomain) ||
+                    CloudflareCookieStore.hasClearanceCookie(match.activeDomain)
+                val looksRealAutoLoad = renderedHtml != null && renderedHtml.length >= 1_200
+                val isVerifiedNow = hasCookieNow || looksRealAutoLoad || renderedHtml == null || wasInQueue
                 targetDao.upsert(
                     match.copy(
+                        activeDomain = updatedDomain,
                         hasValidCfCookie = hasCookieNow || isVerifiedNow,
-                        status = if (isVerifiedNow) "ACTIVE" else "CLOUDFLARE",
+                        status = when {
+                            !isVerifiedNow -> "CLOUDFLARE"
+                            useFinalHost -> "REDIRECTED"
+                            else -> "ACTIVE"
+                        },
                         isEnabled = true,
                         lastCheckedAt = System.currentTimeMillis()
                     )

@@ -88,6 +88,8 @@ interface AppStrings {
     val cfCancel: String
     val cfOpenWebView: String
     val cfHideWebView: String
+    val cfRendererResetTitle: String
+    val cfRendererResetAction: String
     val trendsTitle: String
     val trendsSubtitle: String
     val trendsComparisonTitle: String
@@ -296,6 +298,8 @@ interface AppStrings {
     val decisionAssistantTitle: String
     val decisionAssistantSubtitle: String
     val scanProgressSourcesSuffix: String
+    val scanProgressSourcesActiveSuffix: String
+    val scanProgressNewCommentsFound: String
     val cfPendingCountSuffix: String
     val tmdbKeyHint: String
     val tvdbKeyHint: String
@@ -369,6 +373,18 @@ interface AppStrings {
     val cloudSignedInAs: String
     val cloudRewatchBadge: String
     val cloudVerifiedBadge: String
+    // Declarative Site Rules Sync (GitHub /sites + Firestore)
+    val siteRulesTitle: String
+    val siteRulesSubtitle: String
+    val siteRulesSyncGitHub: String
+    val siteRulesSyncFirestore: String
+    val siteRulesSyncing: String
+    val siteRulesSourceBundled: String
+    val siteRulesSourceGitHub: String
+    val siteRulesSourceFirestore: String
+    val siteRulesCountFormat: String
+    val siteRulesLastSyncPrefix: String
+    val siteRulesNotSyncedYet: String
 }
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {

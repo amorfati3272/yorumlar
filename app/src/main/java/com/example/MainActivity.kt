@@ -4,6 +4,11 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -50,6 +55,8 @@ import com.example.data.cloud.attemptAutoSignIn
 import com.example.data.cloud.onGoogleSignInClicked
 import com.example.data.cloud.signOutFromGoogle
 import com.example.data.local.ThemeMode
+import com.example.data.network.CloudflareCookieStore
+import com.example.data.network.SiteConfigRegistry
 import com.example.i18n.AppLanguage
 import com.example.i18n.LocalAppStrings
 import com.example.i18n.stringsFor
@@ -87,6 +94,8 @@ class MainActivity : ComponentActivity() {
 
         // STEP 1: Configure App Check with launch intent before any UI or ViewModels
         configureAppCheck(this, intent)
+        CloudflareCookieStore.init(applicationContext)
+        SiteConfigRegistry.init(applicationContext)
         NotificationHelper.ensureChannel(this)
 
         enableEdgeToEdge()
@@ -107,6 +116,8 @@ fun YorumlarApp(
     val latestSnapshot by viewModel.latestSnapshot.collectAsStateWithLifecycle()
     val discoverCatalog by viewModel.discoverCatalog.collectAsStateWithLifecycle()
     val isLoadingDiscover by viewModel.isLoadingDiscover.collectAsStateWithLifecycle()
+    val genreCatalogItems by viewModel.genreCatalogItems.collectAsStateWithLifecycle()
+    val isLoadingGenre by viewModel.isLoadingGenre.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val episodeQuery by viewModel.episodeQuery.collectAsStateWithLifecycle()
     val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
@@ -115,6 +126,7 @@ fun YorumlarApp(
     val isRefreshingDigest by viewModel.isRefreshingDigest.collectAsStateWithLifecycle()
     val translatingCommentIds by viewModel.translatingCommentIds.collectAsStateWithLifecycle()
     val isCheckingDomains by viewModel.isCheckingDomains.collectAsStateWithLifecycle()
+    val discoveryState by viewModel.discoveryState.collectAsStateWithLifecycle()
     val aiState by viewModel.aiState.collectAsStateWithLifecycle()
     val moodRecState by viewModel.moodRecState.collectAsStateWithLifecycle()
     val compareState by viewModel.compareState.collectAsStateWithLifecycle()
@@ -132,6 +144,7 @@ fun YorumlarApp(
     val selectedSeasonNumber by viewModel.selectedSeasonNumber.collectAsStateWithLifecycle()
     val selectedEpisode by viewModel.selectedEpisode.collectAsStateWithLifecycle()
     val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
+    val siteRegistryState by viewModel.siteRegistryState.collectAsStateWithLifecycle()
 
     val appUiContext = LocalContext.current
     val authScope = rememberCoroutineScope()
@@ -148,6 +161,12 @@ fun YorumlarApp(
 
     val trackedIds = remember(mediaLibrary) { mediaLibrary.map { it.id }.toSet() }
     val compareQueueIds = remember(compareQueue) { compareQueue.map { it.id }.toSet() }
+    val commentCountByTitle = remember(comments) {
+        comments
+            .filter { it.mediaTitle.isNotBlank() }
+            .groupingBy { it.mediaTitle.trim().lowercase() }
+            .eachCount()
+    }
 
     val isDark = when (preferences.themeMode) {
         ThemeMode.DARK -> true
@@ -274,9 +293,42 @@ fun YorumlarApp(
                             )
                         }
 
+                        val detailRoutes = setOf(
+                            ROUTE_SERIES_OVERVIEW,
+                            ROUTE_SEASON_DETAIL,
+                            ROUTE_EPISODE_DETAIL
+                        )
                         NavHost(
                             navController = navController,
                             startDestination = ROUTE_DISCOVER,
+                            enterTransition = {
+                                if (targetState.destination.route in detailRoutes) {
+                                    fadeIn(tween(220)) + slideInHorizontally(tween(240)) { it / 10 }
+                                } else {
+                                    fadeIn(tween(180))
+                                }
+                            },
+                            exitTransition = {
+                                if (targetState.destination.route in detailRoutes) {
+                                    fadeOut(tween(180)) + slideOutHorizontally(tween(220)) { -it / 14 }
+                                } else {
+                                    fadeOut(tween(160))
+                                }
+                            },
+                            popEnterTransition = {
+                                if (initialState.destination.route in detailRoutes) {
+                                    fadeIn(tween(200)) + slideInHorizontally(tween(220)) { -it / 12 }
+                                } else {
+                                    fadeIn(tween(180))
+                                }
+                            },
+                            popExitTransition = {
+                                if (initialState.destination.route in detailRoutes) {
+                                    fadeOut(tween(180)) + slideOutHorizontally(tween(220)) { it / 10 }
+                                } else {
+                                    fadeOut(tween(160))
+                                }
+                            },
                             modifier = Modifier.weight(1f).fillMaxSize()
                         ) {
                             composable(ROUTE_DASHBOARD) {
@@ -323,7 +375,13 @@ fun YorumlarApp(
                                     onTranslateComment = viewModel::translateCommentToTurkish,
                                     onCustomLinkClick = { showCustomLinkSheet = true },
                                     onAnalyzeClick = viewModel::analyzePendingOrVisibleComments,
-                                    onSolveCloudflareTask = viewModel::openCloudflareTask
+                                    onSolveCloudflareTask = viewModel::openCloudflareTask,
+                                    headerTitleOnRight = preferences.headerTitleOnRight,
+                                    hasSeenHeaderCycleHint = preferences.hasSeenHeaderCycleHint,
+                                    onDismissHeaderCycleHint = viewModel::markHeaderCycleHintSeen,
+                                    isRepairingDomains = isCheckingDomains,
+                                    onRepairFailingDomains = viewModel::repairFailingDomains,
+                                    onVerifyAllCloudflareTasks = viewModel::startVerificationTasksForPending
                                 )
                             }
 
@@ -359,7 +417,14 @@ fun YorumlarApp(
                                     onScanComments = { title, episode, imdbId ->
                                         viewModel.scanComments(title, episode, imdbId)
                                         navigateTo(ROUTE_DASHBOARD)
-                                    }
+                                    },
+                                    commentCountByTitle = commentCountByTitle,
+                                    headerTitleOnRight = preferences.headerTitleOnRight,
+                                    hasSeenHeaderCycleHint = preferences.hasSeenHeaderCycleHint,
+                                    onDismissHeaderCycleHint = viewModel::markHeaderCycleHintSeen,
+                                    genreCatalogItems = genreCatalogItems,
+                                    isLoadingGenre = isLoadingGenre,
+                                    onSelectGenre = viewModel::loadDiscoverGenre
                                 )
                             }
 
@@ -395,7 +460,13 @@ fun YorumlarApp(
                                         navController.navigate(ROUTE_SERIES_OVERVIEW)
                                     },
                                     onToggleFavorite = viewModel::toggleFavoriteComment,
-                                    onTranslateComment = viewModel::translateCommentToTurkish
+                                    onTranslateComment = viewModel::translateCommentToTurkish,
+                                    headerTitleOnRight = preferences.headerTitleOnRight,
+                                    onRefreshSavedComments = {
+                                        viewModel.syncSharedCommentsNow()
+                                        viewModel.scanWeeklyLibraryDigest()
+                                    },
+                                    isSyncingSavedComments = cloudSyncState.isSyncing
                                 )
                             }
 
@@ -417,6 +488,7 @@ fun YorumlarApp(
                                     aiState = aiState,
                                     pendingCloudflareTasks = pendingCfTasks,
                                     lastScanReports = lastScanReports,
+                                    isRepairingDomains = isCheckingDomains,
                                     onBack = { navController.popBackStack() },
                                     onToggleLibrary = { media ->
                                         if (media.id in trackedIds) {
@@ -431,12 +503,14 @@ fun YorumlarApp(
                                         navController.navigate(ROUTE_SEASON_DETAIL)
                                     },
                                     onScanSeriesComments = { title, imdbId ->
-                                        viewModel.scanComments(title, "", imdbId)
+                                        viewModel.scanComments(title, "", imdbId, currentDetail?.media?.mediaType)
                                     },
                                     onAnalyzeComments = viewModel::analyzePendingOrVisibleComments,
                                     onToggleFavorite = viewModel::toggleFavoriteComment,
                                     onTranslateComment = viewModel::translateCommentToTurkish,
-                                    onSolveCloudflareTask = viewModel::openCloudflareTask
+                                    onSolveCloudflareTask = viewModel::openCloudflareTask,
+                                    onRepairFailingDomains = viewModel::repairFailingDomains,
+                                    onVerifyAllCloudflareTasks = viewModel::startVerificationTasksForPending
                                 )
                             }
 
@@ -453,7 +527,7 @@ fun YorumlarApp(
                                         navController.navigate(ROUTE_EPISODE_DETAIL)
                                     },
                                     onScanSeasonComments = { title, seasonCode, imdbId ->
-                                        viewModel.scanComments(title, seasonCode, imdbId)
+                                        viewModel.scanComments(title, seasonCode, imdbId, "TV")
                                         navigateTo(ROUTE_DASHBOARD)
                                     }
                                 )
@@ -470,15 +544,19 @@ fun YorumlarApp(
                                     statusMessage = statusMessage,
                                     aiState = aiState,
                                     pendingCloudflareTasks = pendingCfTasks,
+                                    lastScanReports = lastScanReports,
+                                    isRepairingDomains = isCheckingDomains,
                                     onBack = { navController.popBackStack() },
                                     onSelectEpisode = viewModel::selectEpisode,
                                     onScanEpisodeComments = { title, epCode, imdbId ->
-                                        viewModel.scanComments(title, epCode, imdbId)
+                                        viewModel.scanComments(title, epCode, imdbId, "TV")
                                     },
                                     onAnalyzeComments = viewModel::analyzePendingOrVisibleComments,
                                     onToggleFavorite = viewModel::toggleFavoriteComment,
                                     onTranslateComment = viewModel::translateCommentToTurkish,
-                                    onSolveCloudflareTask = viewModel::openCloudflareTask
+                                    onSolveCloudflareTask = viewModel::openCloudflareTask,
+                                    onRepairFailingDomains = viewModel::repairFailingDomains,
+                                    onVerifyAllCloudflareTasks = viewModel::startVerificationTasksForPending
                                 )
                             }
 
@@ -511,7 +589,8 @@ fun YorumlarApp(
                                     onOpenMediaByTitle = { title ->
                                         viewModel.openSeriesByTitle(title)
                                         navController.navigate(ROUTE_SERIES_OVERVIEW)
-                                    }
+                                    },
+                                    headerTitleOnRight = preferences.headerTitleOnRight
                                 )
                             }
 
@@ -537,6 +616,7 @@ fun YorumlarApp(
                                     onSetCheckIntervalHours = viewModel::setCheckIntervalHours,
                                     onSetLanguage = viewModel::setLanguage,
                                     onSetThemeMode = viewModel::setThemeMode,
+                                    onSetHeaderTitleOnRight = viewModel::setHeaderTitleOnRight,
                                     onSaveApiKeys = viewModel::saveApiKeys,
                                     onSendTestNotification = viewModel::sendTestNotification,
                                     onClearFeed = viewModel::clearFeed,
@@ -559,7 +639,14 @@ fun YorumlarApp(
                                         )
                                     },
                                     onSetCloudAutoSyncEnabled = viewModel::setCloudAutoSyncEnabled,
-                                    onSyncSharedCommentsNow = viewModel::syncSharedCommentsNow
+                                    onSyncSharedCommentsNow = viewModel::syncSharedCommentsNow,
+                                    discoveryState = discoveryState,
+                                    onDiscoverNewSites = viewModel::discoverNewSites,
+                                    onAddDiscoveredSite = viewModel::addDiscoveredSite,
+                                    onDismissDiscoveredSite = viewModel::dismissDiscoveredSite,
+                                    siteRegistryState = siteRegistryState,
+                                    onSyncSiteConfigsFromGitHub = viewModel::syncSiteConfigsFromGitHub,
+                                    onSyncSiteConfigsFromFirestore = viewModel::syncSiteConfigsFromFirestore
                                 )
                             }
                         }

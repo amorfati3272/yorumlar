@@ -13,10 +13,10 @@ import java.net.URLEncoder
 
 internal class PortalCommentScrapers(
     private val client: OkHttpClient,
-    private val fetchHtml: (String) -> FetchOutcome,
+    private val fetchHtml: suspend (String) -> FetchOutcome,
     private val htmlParser: CommentHtmlParser
 ) {
-    fun fetchLetterboxdReviews(
+    suspend fun fetchLetterboxdReviews(
         target: ScrapingTargetEntity,
         title: String,
         episodeLabel: String
@@ -215,7 +215,7 @@ internal class PortalCommentScrapers(
         ScraperUtils.deduplicateComments(collected)
     }.getOrDefault(emptyList())
 
-    fun fetchTmdbWebReviews(
+    suspend fun fetchTmdbWebReviews(
         target: ScrapingTargetEntity,
         title: String,
         episodeLabel: String
@@ -231,20 +231,30 @@ internal class PortalCommentScrapers(
             if (searchFetch !is FetchOutcome.Success) continue
             val link = searchFetch.document
                 .select("a.result[href^=/tv/], a.result[href^=/movie/], div.title a[href^=/tv/], div.title a[href^=/movie/]")
-                .firstOrNull()?.absUrl("href") ?: continue
-            val reviewsUrl = "${link.substringBefore("?").trimEnd('/')}/reviews"
-            val revFetch = fetchHtml(reviewsUrl)
-            if (revFetch !is FetchOutcome.Success) continue
-            val parsed = htmlParser.parseCommentsFromHtml(
-                doc = revFetch.document,
-                pageUrl = revFetch.finalUrl,
-                mediaTitle = title,
-                episodeLabel = episodeLabel.ifBlank { "Genel" },
-                sourceName = target.name,
-                sourceDomain = "themoviedb.org",
-                sourceGroup = target.sourceGroup
-            )
-            if (parsed.isNotEmpty()) return SingleTargetOutcome(comments = parsed)
+                .firstOrNull()?.absUrl("href")
+                ?: ScraperUtils.findBestContentLink(
+                    doc = searchFetch.document,
+                    targetId = target.id,
+                    allowedHost = "themoviedb.org",
+                    titles = listOf(title),
+                    episodeLabel = episodeLabel
+                )
+                ?: continue
+            val baseReviewUrl = "${link.substringBefore("?").trimEnd('/')}/reviews"
+            for (reviewsUrl in listOf(baseReviewUrl, "$baseReviewUrl?language=en-US", "$baseReviewUrl?language=tr-TR")) {
+                val revFetch = fetchHtml(reviewsUrl)
+                if (revFetch !is FetchOutcome.Success) continue
+                val parsed = htmlParser.parseCommentsFromHtml(
+                    doc = revFetch.document,
+                    pageUrl = revFetch.finalUrl,
+                    mediaTitle = title,
+                    episodeLabel = episodeLabel.ifBlank { "Genel" },
+                    sourceName = target.name,
+                    sourceDomain = "themoviedb.org",
+                    sourceGroup = target.sourceGroup
+                )
+                if (parsed.isNotEmpty()) return SingleTargetOutcome(comments = parsed)
+            }
         }
         return SingleTargetOutcome()
     }
@@ -330,7 +340,7 @@ internal class PortalCommentScrapers(
         emptyList()
     }.getOrDefault(emptyList())
 
-    fun fetchTraktWebComments(
+    suspend fun fetchTraktWebComments(
         target: ScrapingTargetEntity,
         title: String,
         episodeLabel: String
@@ -375,7 +385,7 @@ internal class PortalCommentScrapers(
         return SingleTargetOutcome()
     }
 
-    fun fetchBeyazperdeReviews(
+    suspend fun fetchBeyazperdeReviews(
         target: ScrapingTargetEntity,
         turkishQuery: String,
         originalQuery: String,
@@ -408,6 +418,13 @@ internal class PortalCommentScrapers(
                         val candidate = searchFetch.document
                             .select("a.meta-title-link[href*=/filmler/film-], a.meta-title-link[href*=/diziler/dizi-], a[href*=/filmler/film-], a[href*=/diziler/dizi-]")
                             .firstOrNull()?.absUrl("href")
+                            ?: ScraperUtils.findBestContentLink(
+                                doc = searchFetch.document,
+                                targetId = target.id,
+                                allowedHost = "beyazperde.com",
+                                titles = listOf(turkishQuery, originalQuery, displayTitle),
+                                episodeLabel = episodeLabel
+                            )
                         if (!candidate.isNullOrBlank()) {
                             detailBase = candidate.substringBefore("?").trimEnd('/')
                             break
@@ -443,7 +460,7 @@ internal class PortalCommentScrapers(
         return SingleTargetOutcome()
     }
 
-    fun fetchRottenTomatoesReviews(
+    suspend fun fetchRottenTomatoesReviews(
         target: ScrapingTargetEntity,
         originalQuery: String,
         displayTitle: String,
@@ -524,7 +541,7 @@ internal class PortalCommentScrapers(
         return SingleTargetOutcome()
     }
 
-    fun fetchMetacriticReviews(
+    suspend fun fetchMetacriticReviews(
         target: ScrapingTargetEntity,
         originalQuery: String,
         displayTitle: String,
@@ -571,7 +588,7 @@ internal class PortalCommentScrapers(
         return SingleTargetOutcome()
     }
 
-    fun fetchEksiSozlukEntries(
+    suspend fun fetchEksiSozlukEntries(
         target: ScrapingTargetEntity,
         turkishQuery: String,
         originalQuery: String,
@@ -640,7 +657,7 @@ internal class PortalCommentScrapers(
         return SingleTargetOutcome()
     }
 
-    fun fetchSinemalarReviews(
+    suspend fun fetchSinemalarReviews(
         target: ScrapingTargetEntity,
         turkishQuery: String,
         originalQuery: String,
@@ -650,51 +667,114 @@ internal class PortalCommentScrapers(
         val queries = listOf(turkishQuery, originalQuery).filter { it.isNotBlank() }.distinctBy { it.lowercase() }
         for (q in queries) {
             val encoded = URLEncoder.encode(q.trim(), "UTF-8")
-            val searchUrl = "https://www.sinemalar.com/ara?q=$encoded"
-            when (val searchFetch = fetchHtml(searchUrl)) {
-                is FetchOutcome.CloudflareRequired -> {
-                    return SingleTargetOutcome(
-                        cfTask = CloudflareChallengeTask(
-                            targetId = target.id,
-                            targetName = target.name,
-                            domain = target.activeDomain,
-                            challengeUrl = searchUrl,
-                            sourceGroup = target.sourceGroup
-                        )
-                    )
-                }
-                is FetchOutcome.Success -> {
-                    val detailLink = ScraperUtils.findBestContentLink(
-                        doc = searchFetch.document,
-                        targetId = target.id,
-                        allowedHost = "sinemalar.com",
-                        titles = listOf(turkishQuery, originalQuery, displayTitle),
-                        episodeLabel = episodeLabel
-                    ) ?: continue
-                    val cleanDetail = detailLink.substringBefore("?").trimEnd('/')
-                    for (candidateUrl in listOf("$cleanDetail/yorumlar", detailLink)) {
-                        val detailFetch = fetchHtml(candidateUrl)
-                        if (detailFetch is FetchOutcome.Success) {
-                            val parsed = htmlParser.parseCommentsFromHtml(
-                                doc = detailFetch.document,
-                                pageUrl = detailFetch.finalUrl,
-                                mediaTitle = displayTitle,
-                                episodeLabel = episodeLabel.ifBlank { "Genel" },
-                                sourceName = target.name,
-                                sourceDomain = "sinemalar.com",
+            val searchUrls = listOf(
+                "https://www.sinemalar.com/ara?q=$encoded",
+                "https://www.sinemalar.com/bul?q=$encoded"
+            )
+            for (searchUrl in searchUrls) {
+                when (val searchFetch = fetchHtml(searchUrl)) {
+                    is FetchOutcome.CloudflareRequired -> {
+                        return SingleTargetOutcome(
+                            cfTask = CloudflareChallengeTask(
+                                targetId = target.id,
+                                targetName = target.name,
+                                domain = target.activeDomain,
+                                challengeUrl = searchUrl,
                                 sourceGroup = target.sourceGroup
                             )
-                            if (parsed.isNotEmpty()) {
-                                return SingleTargetOutcome(comments = parsed, resolvedDomain = "www.sinemalar.com")
+                        )
+                    }
+                    is FetchOutcome.Success -> {
+                        val detailLink = ScraperUtils.findBestContentLink(
+                            doc = searchFetch.document,
+                            targetId = target.id,
+                            allowedHost = "sinemalar.com",
+                            titles = listOf(turkishQuery, originalQuery, displayTitle),
+                            episodeLabel = episodeLabel
+                        ) ?: continue
+                        val cleanDetail = detailLink.substringBefore("?").trimEnd('/')
+                        for (candidateUrl in listOf("$cleanDetail/yorumlar", detailLink)) {
+                            val detailFetch = fetchHtml(candidateUrl)
+                            if (detailFetch is FetchOutcome.Success) {
+                                val parsed = htmlParser.parseCommentsFromHtml(
+                                    doc = detailFetch.document,
+                                    pageUrl = detailFetch.finalUrl,
+                                    mediaTitle = displayTitle,
+                                    episodeLabel = episodeLabel.ifBlank { "Genel" },
+                                    sourceName = target.name,
+                                    sourceDomain = "sinemalar.com",
+                                    sourceGroup = target.sourceGroup
+                                )
+                                if (parsed.isNotEmpty()) {
+                                    return SingleTargetOutcome(comments = parsed, resolvedDomain = "www.sinemalar.com")
+                                }
                             }
                         }
                     }
+                    is FetchOutcome.Failure -> continue
                 }
-                is FetchOutcome.Failure -> continue
             }
         }
         return SingleTargetOutcome()
     }
+
+    fun fetchWordPressCommentsByPostId(
+        cleanDomain: String,
+        postId: Int,
+        postLink: String,
+        sourceName: String,
+        sourceGroup: String,
+        mediaTitle: String,
+        episodeLabel: String
+    ): List<AggregatedCommentEntity> = runCatching {
+        if (postId <= 0) return@runCatching emptyList()
+        val commentsReq = Request.Builder()
+            .url("https://$cleanDomain/wp-json/wp/v2/comments?post=$postId&per_page=25")
+            .header("Accept", "application/json")
+            .build()
+        client.newCall(commentsReq).execute().use { res ->
+            if (!res.isSuccessful) return@use emptyList()
+            val body = res.body?.string().orEmpty()
+            if (!body.trimStart().startsWith("[")) return@use emptyList()
+            val arr = JSONArray(body)
+            (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val rawContent = obj.optJSONObject("content")?.optString("rendered").orEmpty()
+                val cleanText = CommentHtmlParser.cleanCommentText(Jsoup.parse(rawContent).text())
+                if (cleanText.length < 12 || CommentHtmlParser.isNoiseOrBoilerplateComment(cleanText)) return@mapNotNull null
+                val author = obj.optString("author_name", "Anonim").ifBlank { "Anonim" }
+                val dateRaw = obj.optString("date_gmt", obj.optString("date", ""))
+                val date = ScraperUtils.parseIsoTimestamp(dateRaw)
+                val link = obj.optString("link", postLink)
+                val wpId = obj.optLong("id", 0L)
+                val wpParent = obj.optLong("parent", 0L)
+                val authorUrl = obj.optString("author_url", "")
+                val extras = SiteSchemaIds.encodeMetaJson(
+                    buildMap {
+                        if (wpId > 0L) put("commentId", wpId.toString())
+                        if (wpParent > 0L) put("parentId", wpParent.toString())
+                        if (authorUrl.isNotBlank()) put("authorUrl", authorUrl.take(200))
+                    }
+                )
+                AggregatedCommentEntity(
+                    id = ScraperUtils.hashId(cleanDomain, link, author, cleanText),
+                    mediaTitle = mediaTitle,
+                    episodeLabel = episodeLabel.ifBlank { "Genel" },
+                    author = author.take(40),
+                    content = cleanText.take(800),
+                    sourceName = sourceName,
+                    sourceDomain = cleanDomain,
+                    sourceGroup = sourceGroup,
+                    commentUrl = link,
+                    commentTimestamp = date,
+                    hasSpoiler = cleanText.contains("spoiler", ignoreCase = true),
+                    siteId = SiteSchemaIds.normalizeSiteId("", cleanDomain, sourceName),
+                    rawDateText = dateRaw.take(60),
+                    siteMetaJson = extras
+                )
+            }
+        }
+    }.getOrDefault(emptyList())
 
     fun fetchWordPressJsonComments(
         cleanDomain: String,
@@ -742,52 +822,14 @@ internal class PortalCommentScrapers(
         }
 
         val (postId, postLink) = postMatch ?: return@runCatching emptyList()
-
-        val commentsReq = Request.Builder()
-            .url("https://$cleanDomain/wp-json/wp/v2/comments?post=$postId&per_page=15")
-            .header("Accept", "application/json")
-            .build()
-        client.newCall(commentsReq).execute().use { res ->
-            if (!res.isSuccessful) return@use emptyList()
-            val body = res.body?.string().orEmpty()
-            if (!body.trimStart().startsWith("[")) return@use emptyList()
-            val arr = JSONArray(body)
-            (0 until arr.length()).mapNotNull { i ->
-                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
-                val rawContent = obj.optJSONObject("content")?.optString("rendered").orEmpty()
-                val cleanText = CommentHtmlParser.cleanCommentText(Jsoup.parse(rawContent).text())
-                if (cleanText.length < 12 || CommentHtmlParser.isNoiseOrBoilerplateComment(cleanText)) return@mapNotNull null
-                val author = obj.optString("author_name", "Anonim").ifBlank { "Anonim" }
-                val dateRaw = obj.optString("date_gmt", obj.optString("date", ""))
-                val date = ScraperUtils.parseIsoTimestamp(dateRaw)
-                val link = obj.optString("link", postLink)
-                val wpId = obj.optLong("id", 0L)
-                val wpParent = obj.optLong("parent", 0L)
-                val authorUrl = obj.optString("author_url", "")
-                val extras = SiteSchemaIds.encodeMetaJson(
-                    buildMap {
-                        if (wpId > 0L) put("commentId", wpId.toString())
-                        if (wpParent > 0L) put("parentId", wpParent.toString())
-                        if (authorUrl.isNotBlank()) put("authorUrl", authorUrl.take(200))
-                    }
-                )
-                AggregatedCommentEntity(
-                    id = ScraperUtils.hashId(cleanDomain, link, author, cleanText),
-                    mediaTitle = title,
-                    episodeLabel = episodeLabel.ifBlank { "Genel" },
-                    author = author.take(40),
-                    content = cleanText.take(800),
-                    sourceName = sourceName,
-                    sourceDomain = cleanDomain,
-                    sourceGroup = sourceGroup,
-                    commentUrl = link,
-                    commentTimestamp = date,
-                    hasSpoiler = cleanText.contains("spoiler", ignoreCase = true),
-                    siteId = SiteSchemaIds.normalizeSiteId("", cleanDomain, sourceName),
-                    rawDateText = dateRaw.take(60),
-                    siteMetaJson = extras
-                )
-            }
-        }
+        fetchWordPressCommentsByPostId(
+            cleanDomain = cleanDomain,
+            postId = postId,
+            postLink = postLink,
+            sourceName = sourceName,
+            sourceGroup = sourceGroup,
+            mediaTitle = title,
+            episodeLabel = episodeLabel
+        )
     }.getOrDefault(emptyList())
 }

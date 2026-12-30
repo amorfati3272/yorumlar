@@ -54,6 +54,49 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidSiteConfig(data, siteId) {
+      return data.siteId is string &&
+             data.siteId == siteId &&
+             isValidId(data.siteId) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.sourceGroup in ['STREAMING', 'COMMUNITY', 'CUSTOM'] &&
+             data.categories is list && data.categories.size() <= 12 &&
+             (data.categories.size() == 0 || (data.categories[0] is string && data.categories[0].size() <= 40)) &&
+             data.activeDomain is string && data.activeDomain.size() >= 1 && data.activeDomain.size() <= 120 &&
+             data.candidateDomains is list && data.candidateDomains.size() <= 20 &&
+             (data.candidateDomains.size() == 0 || (data.candidateDomains[0] is string && data.candidateDomains[0].size() <= 120)) &&
+             data.protectionType in ['NONE', 'CLOUDFLARE'] &&
+             data.defaultEnabled is bool &&
+             data.fetchMode in ['STATIC_HTML', 'WEBVIEW_CLICK_AND_SCROLL', 'AJAX_GET', 'AJAX_POST', 'WP_REST', 'DISQUS'] &&
+             data.searchMethod in ['GET', 'POST'] &&
+             data.searchPathTemplate is string && data.searchPathTemplate.size() >= 1 && data.searchPathTemplate.size() <= 240 &&
+             data.searchFormParam is string && data.searchFormParam.size() >= 1 && data.searchFormParam.size() <= 40 &&
+             data.resultLinkSelector is string && data.resultLinkSelector.size() <= 320 &&
+             data.episodeLinkSelector is string && data.episodeLinkSelector.size() <= 320 &&
+             data.clickBeforeParseSelector is string && data.clickBeforeParseSelector.size() <= 240 &&
+             data.ajaxUrlTemplate is string && data.ajaxUrlTemplate.size() <= 320 &&
+             data.ajaxPostIdRegex is string && data.ajaxPostIdRegex.size() <= 200 &&
+             data.commentItemSelector is string && data.commentItemSelector.size() <= 480 &&
+             data.authorSelector is string && data.authorSelector.size() <= 360 &&
+             data.bodySelector is string && data.bodySelector.size() <= 360 &&
+             data.dateSelector is string && data.dateSelector.size() <= 360 &&
+             data.dateAttr is string && data.dateAttr.size() <= 80 &&
+             data.likesSelector is string && data.likesSelector.size() <= 360 &&
+             data.likesAttr is string && data.likesAttr.size() <= 80 &&
+             data.ratingSelector is string && data.ratingSelector.size() <= 360 &&
+             data.spoilerSelector is string && data.spoilerSelector.size() <= 360 &&
+             data.nextPageSelector is string && data.nextPageSelector.size() <= 360 &&
+             data.stripSelectors is list && data.stripSelectors.size() <= 30 &&
+             (data.stripSelectors.size() == 0 || (data.stripSelectors[0] is string && data.stripSelectors[0].size() <= 160)) &&
+             data.minCommentLength is int && data.minCommentLength >= 6 && data.minCommentLength <= 100 &&
+             data.configVersion is int && data.configVersion >= 1 && data.configVersion <= 100000 &&
+             data.notes is string && data.notes.size() <= 240 &&
+             data.contributorUid is string && data.contributorUid == request.auth.uid &&
+             data.visibility == 'public' &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // Owner-isolated user contributor profile (no PII)
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
@@ -137,6 +180,62 @@ service cloud.firestore {
       allow delete: if isSignedIn() &&
                        isValidId(siteId) &&
                        isValidId(entryId) &&
+                       existing().contributorUid == request.auth.uid;
+    }
+
+    // Declarative per-site scraping rules and live domain mirrors
+    match /site_configs/{siteId} {
+      allow get: if isSignedIn() &&
+                    isValidId(siteId) &&
+                    (resource == null || existing().visibility == 'public' || existing().contributorUid == request.auth.uid);
+
+      // Client queries MUST include whereEqualTo("visibility", "public") (or contributorUid == uid)
+      allow list: if isSignedIn() &&
+                     (resource.data.visibility == 'public' || resource.data.contributorUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(siteId) &&
+                       isValidSiteConfig(incoming(), siteId) &&
+                       incoming().keys().hasAll([
+                         'siteId', 'name', 'sourceGroup', 'categories', 'activeDomain', 'candidateDomains',
+                         'protectionType', 'defaultEnabled', 'fetchMode', 'searchMethod', 'searchPathTemplate',
+                         'searchFormParam', 'resultLinkSelector', 'episodeLinkSelector', 'clickBeforeParseSelector',
+                         'ajaxUrlTemplate', 'ajaxPostIdRegex', 'commentItemSelector', 'authorSelector', 'bodySelector',
+                         'dateSelector', 'dateAttr', 'likesSelector', 'likesAttr', 'ratingSelector', 'spoilerSelector',
+                         'nextPageSelector', 'stripSelectors', 'minCommentLength', 'configVersion', 'notes',
+                         'contributorUid', 'visibility', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'siteId', 'name', 'sourceGroup', 'categories', 'activeDomain', 'candidateDomains',
+                         'protectionType', 'defaultEnabled', 'fetchMode', 'searchMethod', 'searchPathTemplate',
+                         'searchFormParam', 'resultLinkSelector', 'episodeLinkSelector', 'clickBeforeParseSelector',
+                         'ajaxUrlTemplate', 'ajaxPostIdRegex', 'commentItemSelector', 'authorSelector', 'bodySelector',
+                         'dateSelector', 'dateAttr', 'likesSelector', 'likesAttr', 'ratingSelector', 'spoilerSelector',
+                         'nextPageSelector', 'stripSelectors', 'minCommentLength', 'configVersion', 'notes',
+                         'contributorUid', 'visibility', 'createdAt', 'updatedAt'
+                       ]);
+
+      allow update: if isSignedIn() &&
+                       isValidId(siteId) &&
+                       isValidSiteConfig(incoming(), siteId) &&
+                       existing().contributorUid == request.auth.uid &&
+                       incoming().contributorUid == existing().contributorUid &&
+                       incoming().siteId == existing().siteId &&
+                       incoming().sourceGroup == existing().sourceGroup &&
+                       incoming().defaultEnabled == existing().defaultEnabled &&
+                       incoming().visibility == existing().visibility &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'name', 'categories', 'activeDomain', 'candidateDomains', 'protectionType',
+                         'fetchMode', 'searchMethod', 'searchPathTemplate', 'searchFormParam',
+                         'resultLinkSelector', 'episodeLinkSelector', 'clickBeforeParseSelector',
+                         'ajaxUrlTemplate', 'ajaxPostIdRegex', 'commentItemSelector', 'authorSelector', 'bodySelector',
+                         'dateSelector', 'dateAttr', 'likesSelector', 'likesAttr', 'ratingSelector', 'spoilerSelector',
+                         'nextPageSelector', 'stripSelectors', 'minCommentLength', 'configVersion', 'notes', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(siteId) &&
                        existing().contributorUid == request.auth.uid;
     }
   }

@@ -16,23 +16,26 @@ import java.net.URLEncoder
 
 internal class CommunityCommentScrapers(
     private val client: OkHttpClient,
-    private val fetchHtml: (String) -> FetchOutcome,
+    private val fetchHtml: suspend (String) -> FetchOutcome,
     private val htmlParser: CommentHtmlParser
 ) {
     fun fetchRedditComments(title: String, episodeLabel: String): List<AggregatedCommentEntity> {
         val redditUa = "android:com.aistudio.yorumlar:v1.2 (by /u/yorumlar_reader)"
         val cleanTitle = title.trim()
+        val normalizedTitle = cleanTitle.replace(Regex("[:/\\-]+"), " ").replace(Regex("\\s+"), " ").trim()
         val cleanEp = episodeLabel.trim()
         val searchQueries = buildList {
             if (cleanEp.isNotBlank()) {
                 add("$cleanTitle $cleanEp")
+                if (normalizedTitle != cleanTitle) add("$normalizedTitle $cleanEp")
                 val (s, e) = ScraperUtils.parseSeasonEpisode(cleanEp)
                 if (s != null && e != null) {
-                    add("$cleanTitle season $s episode $e")
+                    add("$normalizedTitle season $s episode $e")
                 }
             }
-            add("$cleanTitle discussion")
+            add("$normalizedTitle discussion")
             add(cleanTitle)
+            if (normalizedTitle != cleanTitle) add(normalizedTitle)
         }.distinct()
 
         val hosts = listOf("https://www.reddit.com", "https://old.reddit.com")
@@ -368,7 +371,7 @@ internal class CommunityCommentScrapers(
             collected
         }.getOrDefault(emptyList())
 
-    fun fetchImdbReviews(
+    suspend fun fetchImdbReviews(
         target: ScrapingTargetEntity,
         title: String,
         episodeLabel: String,

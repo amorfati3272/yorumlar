@@ -4,6 +4,11 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +32,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -69,6 +75,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -85,16 +92,25 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.local.DiscoverCatalogRegistry
 import com.example.data.local.DiscoverProvider
 import com.example.data.local.ScrapingTargetEntity
 import com.example.data.local.SourceGroups
 import com.example.data.local.ThemeMode
 import com.example.data.local.UserPreferences
+import com.example.data.network.DiscoveredSiteCandidate
+import com.example.data.network.DiscoveryScope
+import com.example.data.network.DiscoveryUiState
+import com.example.data.network.SiteRegistryUiState
 import com.example.i18n.AppLanguage
 import com.example.i18n.LocalAppStrings
 import com.example.ui.components.AddCustomSourceDialog
 import com.example.ui.components.EditSourceDomainDialog
+import com.example.ui.components.EditorialCycleTitle
+import com.example.ui.components.EditorialSectionHeader
+import com.example.ui.components.EditorialStickyHeaderBar
+import com.example.ui.components.EditorialTabBackdrop
 import com.example.ui.components.SourceTargetCard
 import com.example.ui.components.requiresCloudflareVerification
 import com.example.ui.viewmodel.CloudSyncUiState
@@ -131,6 +147,14 @@ fun SettingsScreen(
     onSignOutFromGoogle: () -> Unit = {},
     onSetCloudAutoSyncEnabled: (Boolean) -> Unit = {},
     onSyncSharedCommentsNow: () -> Unit = {},
+    discoveryState: DiscoveryUiState = DiscoveryUiState(),
+    onDiscoverNewSites: (DiscoveryScope, String) -> Unit = { _, _ -> },
+    onAddDiscoveredSite: (DiscoveredSiteCandidate) -> Unit = {},
+    onDismissDiscoveredSite: (String) -> Unit = {},
+    siteRegistryState: SiteRegistryUiState = SiteRegistryUiState(),
+    onSyncSiteConfigsFromGitHub: () -> Unit = {},
+    onSyncSiteConfigsFromFirestore: () -> Unit = {},
+    onSetHeaderTitleOnRight: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -210,49 +234,54 @@ fun SettingsScreen(
         listOf(selectedGroup to filteredTargets)
     }
 
-    Box(
-        modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter
-    ) {
-        LazyColumn(
+    val listState = rememberLazyListState()
+    val showStickyHeader by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 }
+    }
+    val isTr = strings.navDiscover == "Keşfet"
+    val alignRight = preferences.headerTitleOnRight
+    val (settingsMod, settingsMain) = if (activeSection == "GENERAL") {
+        if (isTr) "Genel" to "Ayarlar" else "General" to "Settings"
+    } else {
+        if (isTr) {
+            "Kaynak" to (if (alignRight) "Ayarları" else "Ayarlar")
+        } else {
+            (if (alignRight) "Source" else "Sources") to "Settings"
+        }
+    }
+    val onCycleSection: () -> Unit = {
+        activeSection = if (activeSection == "SOURCES") "GENERAL" else "SOURCES"
+    }
+
+    EditorialTabBackdrop(modifier = modifier) {
+        Box(
             modifier = Modifier
-                .widthIn(max = 760.dp)
+                .widthIn(max = 860.dp)
+                .fillMaxSize()
+        ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
                 .fillMaxSize()
                 .testTag("settings_list"),
-            contentPadding = PaddingValues(vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Clean Header (language switch lives cleanly inside General Settings with unified styling)
+            // Editorial Masthead (right-aligned by default, configurable in General Settings)
             item {
-                Column(
+                EditorialCycleTitle(
+                    modifierText = settingsMod,
+                    mainTitle = settingsMain,
+                    alignRight = alignRight,
+                    cycleCount = 2,
+                    activeCycleIndex = if (activeSection == "GENERAL") 1 else 0,
+                    cycleKey = activeSection,
+                    switchContentDescription = if (isTr) "Ayar bölümünü değiştir" else "Switch settings section",
+                    onClick = onCycleSection,
+                    titleTestTag = "settings_title_cycle_btn",
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
-                ) {
-                    Text(
-                        text = strings.settingsTitle,
-                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Text(
-                        text = "$enabledCount/${targets.size} ${strings.activeCountSuffix} • ${strings.settingsSubtitle}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            // Primary Unified Segmented Tabs: Siteler | Genel
-            item {
-                SettingsSegmentedBar(
-                    options = listOf(
-                        SegmentOption("SOURCES", "${strings.settingsTabSources} (${targets.size})", Icons.Outlined.Hub, "settings_tab_sources"),
-                        SegmentOption("GENERAL", strings.settingsTabGeneral, Icons.Outlined.Tune, "settings_tab_general")
-                    ),
-                    selectedKey = activeSection,
-                    onSelect = { activeSection = it },
-                    modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
 
@@ -262,14 +291,9 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = strings.settingsTabSources,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
                         Text(
                             text = "$enabledCount/${targets.size} ${strings.activeCountSuffix}",
                             style = MaterialTheme.typography.labelMedium,
@@ -439,15 +463,16 @@ fun SettingsScreen(
                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
                                     )
                                 },
+                                shape = RoundedCornerShape(50),
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                                     selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainer
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                                 ),
                                 border = FilterChipDefaults.filterChipBorder(
                                     enabled = true,
                                     selected = isSelected,
-                                    borderColor = MaterialTheme.colorScheme.outlineVariant,
+                                    borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
                                     selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
                                 ),
                                 modifier = Modifier.testTag("source_group_chip_$key")
@@ -566,6 +591,27 @@ fun SettingsScreen(
                     }
                 }
 
+                // Declarative Site Rules & GitHub/Firestore Sync Card
+                item(key = "site_rules_sync_card") {
+                    SiteRulesSyncCard(
+                        siteRegistryState = siteRegistryState,
+                        isSignedIn = cloudSyncState.isSignedIn,
+                        onSyncGitHub = onSyncSiteConfigsFromGitHub,
+                        onSyncFirestore = onSyncSiteConfigsFromFirestore
+                    )
+                }
+
+                // New Site Discovery Scanner (search + live comment scoring + suggested queue)
+                item(key = "site_discovery_card") {
+                    SettingsDiscoveryCard(
+                        discoveryState = discoveryState,
+                        language = preferences.language,
+                        onDiscoverSites = onDiscoverNewSites,
+                        onAddDiscoveredSite = onAddDiscoveredSite,
+                        onDismissDiscoveredSite = onDismissDiscoveredSite
+                    )
+                }
+
                 groupedDisplay.forEach { (groupKey, groupTargets) ->
                     item(key = "header_$groupKey") {
                         val (sectionTitle, sectionSubtitle, accentColor) = when (groupKey) {
@@ -585,36 +631,15 @@ fun SettingsScreen(
                                 MaterialTheme.colorScheme.primary
                             )
                         }
-                        Row(
+                        EditorialSectionHeader(
+                            title = sectionTitle,
+                            subtitle = sectionSubtitle.takeIf { it.isNotBlank() },
+                            accentColor = accentColor,
+                            trailingText = "${groupTargets.size}",
                             modifier = Modifier
-                                .fillMaxWidth()
                                 .padding(horizontal = 16.dp)
-                                .padding(top = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = sectionTitle,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = accentColor
-                                )
-                                if (sectionSubtitle.isNotBlank()) {
-                                    Text(
-                                        text = sectionSubtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "${groupTargets.size}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                                .padding(top = 4.dp)
+                        )
                     }
                     items(groupTargets, key = { it.id }) { target ->
                         Box(modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -648,6 +673,7 @@ fun SettingsScreen(
                     onSetDiscoverCatalogs = onSetDiscoverCatalogs,
                     onSetLanguage = onSetLanguage,
                     onSetThemeMode = onSetThemeMode,
+                    onSetHeaderTitleOnRight = onSetHeaderTitleOnRight,
                     onSetNotificationsEnabled = onSetNotificationsEnabled,
                     onSetCheckIntervalHours = onSetCheckIntervalHours,
                     onSendTestNotification = onSendTestNotification,
@@ -663,6 +689,69 @@ fun SettingsScreen(
                     onSyncSharedCommentsNow = onSyncSharedCommentsNow
                 )
             }
+        }
+        AnimatedVisibility(
+            visible = showStickyHeader,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            EditorialStickyHeaderBar(
+                modifierText = settingsMod,
+                mainTitle = settingsMain,
+                alignRight = alignRight,
+                cycleKey = activeSection,
+                onTitleClick = onCycleSection,
+                switchContentDescription = if (isTr) "Ayar bölümünü değiştir" else "Switch settings section",
+                titleTestTag = "settings_sticky_title_btn",
+                stickyFooter = if (activeSection == "SOURCES") {
+                    {
+                        val groups = buildList {
+                            add(SourceGroups.STREAMING to "${strings.groupStreaming} ($streamingCount)")
+                            add(SourceGroups.COMMUNITY to "${strings.groupCommunity} ($communityCount)")
+                            if (customCount > 0) {
+                                add(SourceGroups.CUSTOM to "${strings.groupCustom} ($customCount)")
+                            }
+                        }
+                        LazyRow(
+                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(groups, key = { "settings_sticky_${it.first}" }) { (key, label) ->
+                                val isSelected = selectedGroup == key
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = { selectedGroup = key },
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = isSelected,
+                                        borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                                        selectedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+                                    ),
+                                    modifier = Modifier.testTag("settings_sticky_group_$key")
+                                )
+                            }
+                        }
+                    }
+                } else null,
+                actions = {}
+            )
+        }
         }
     }
 

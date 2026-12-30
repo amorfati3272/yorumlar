@@ -1,8 +1,10 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
 import android.util.Log
 import com.example.data.ai.SentimentAnalyzerService
 import com.example.data.local.CommentDao
+import com.example.data.local.DiscoverCatalogCache
 import com.example.data.local.MediaItemEntity
 import com.example.data.local.MediaLibraryDao
 import com.example.data.local.PreferencesRepository
@@ -25,6 +27,7 @@ import kotlinx.coroutines.launch
 private const val DETAIL_TAG = "MediaDetailController"
 
 internal class MediaDetailController(
+    private val appContext: Context,
     private val scope: CoroutineScope,
     private val mediaDao: MediaLibraryDao,
     private val commentDao: CommentDao,
@@ -43,6 +46,15 @@ internal class MediaDetailController(
 
     private val _isLoadingDiscover = MutableStateFlow(false)
     val isLoadingDiscover: StateFlow<Boolean> = _isLoadingDiscover.asStateFlow()
+
+    private val _genreCatalogItems = MutableStateFlow<List<MediaItemEntity>>(emptyList())
+    val genreCatalogItems: StateFlow<List<MediaItemEntity>> = _genreCatalogItems.asStateFlow()
+
+    private val _isLoadingGenre = MutableStateFlow(false)
+    val isLoadingGenre: StateFlow<Boolean> = _isLoadingGenre.asStateFlow()
+
+    private val genreCache = mutableMapOf<String, List<MediaItemEntity>>()
+    private var genreFetchJob: Job? = null
 
     private val _metadataSearchResults = MutableStateFlow<List<MediaItemEntity>>(emptyList())
     val metadataSearchResults: StateFlow<List<MediaItemEntity>> = _metadataSearchResults.asStateFlow()
@@ -67,6 +79,51 @@ internal class MediaDetailController(
 
     private var localizationJob: Job? = null
 
+    suspend fun preloadCachedDiscover() {
+        if (_discoverCatalog.value.rows.isNotEmpty()) return
+        val cached = DiscoverCatalogCache.load(appContext)
+        if (cached != null && _discoverCatalog.value.rows.isEmpty()) {
+            _discoverCatalog.value = cached
+        }
+    }
+
+    fun loadDiscoverGenre(genreKey: String, mediaScope: String) {
+        genreFetchJob?.cancel()
+        if (genreKey.isBlank() || genreKey.equals("ALL", ignoreCase = true)) {
+            _genreCatalogItems.value = emptyList()
+            _isLoadingGenre.value = false
+            return
+        }
+        val cacheKey = "${genreKey.lowercase()}|${mediaScope.uppercase()}"
+        val cached = genreCache[cacheKey]
+        if (!cached.isNullOrEmpty()) {
+            _genreCatalogItems.value = cached
+            _isLoadingGenre.value = false
+            return
+        }
+        genreFetchJob = scope.launch {
+            _isLoadingGenre.value = true
+            try {
+                val preferTr = preferences.value.language == AppLanguage.TR
+                val fetched = metadataApi.fetchGenreCatalog(
+                    genreKey = genreKey,
+                    mediaScope = mediaScope,
+                    preferTurkish = preferTr
+                )
+                if (fetched.isNotEmpty()) {
+                    genreCache[cacheKey] = fetched
+                }
+                _genreCatalogItems.value = fetched
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(DETAIL_TAG, "Genre catalog fetch failed", e)
+            } finally {
+                _isLoadingGenre.value = false
+            }
+        }
+    }
+
     fun refreshDiscover() {
         scope.launch {
             val prefs = prefsRepo.preferences.first()
@@ -81,8 +138,11 @@ internal class MediaDetailController(
                 enabledCatalogIds = enabledCatalogs,
                 preferTurkish = preferTurkish
             )
-            _discoverCatalog.value = catalog
-            if (preferTurkish) {
+            if (catalog.rows.isNotEmpty() || catalog.airingToday.isNotEmpty() || _discoverCatalog.value.rows.isEmpty()) {
+                _discoverCatalog.value = catalog
+                DiscoverCatalogCache.save(appContext, catalog)
+            }
+            if (preferTurkish && catalog.rows.isNotEmpty()) {
                 localizeDiscoverHeroIfNeeded(catalog)
             }
             if (commentDao.countAll() < 6 && !isFetchingRandom()) {
@@ -115,7 +175,7 @@ internal class MediaDetailController(
                 val translated = sentimentAnalyzer.translateTextsToTurkish(pending)
                 if (translated.isEmpty()) return@launch
                 val current = _discoverCatalog.value
-                _discoverCatalog.value = current.copy(
+                val updatedCatalog = current.copy(
                     rows = current.rows.map { row ->
                         row.copy(
                             items = row.items.map { item ->
@@ -125,6 +185,8 @@ internal class MediaDetailController(
                         )
                     }
                 )
+                _discoverCatalog.value = updatedCatalog
+                DiscoverCatalogCache.save(appContext, updatedCatalog)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

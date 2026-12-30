@@ -3,11 +3,15 @@ package com.example.ui.viewmodel
 import android.content.Context
 import android.util.Log
 import com.example.data.cloud.SharedCommentRepository
+import com.example.data.cloud.SiteConfigFirestoreRepository
 import com.example.data.cloud.SiteSchemaIds
 import com.example.data.local.AggregatedCommentEntity
 import com.example.data.local.CommentDao
 import com.example.data.local.MediaItemEntity
+import com.example.data.local.ScrapingTargetDao
 import com.example.data.local.UserPreferences
+import com.example.data.network.SiteConfigRegistry
+import com.example.data.network.SiteConfigSourceLabels
 import com.example.i18n.AppLanguage
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -44,6 +48,9 @@ internal class CloudSyncController(
 
     @Volatile
     private var repository: SharedCommentRepository? = null
+
+    @Volatile
+    private var siteConfigRepo: SiteConfigFirestoreRepository? = null
 
     private var authListener: FirebaseAuth.AuthStateListener? = null
     private var firebaseAuth: FirebaseAuth? = null
@@ -96,6 +103,18 @@ internal class CloudSyncController(
             }.onFailure { err ->
                 Log.e(CLOUD_CTRL_TAG, "Failed to initialize SharedCommentRepository", err)
             }.getOrNull()?.also { repository = it }
+        }
+    }
+
+    private fun siteConfigRepoOrNull(): SiteConfigFirestoreRepository? {
+        val user = runCatching { firebaseAuth?.currentUser }.getOrNull() ?: return null
+        if (user.uid.isBlank()) return null
+        return siteConfigRepo ?: synchronized(this) {
+            siteConfigRepo ?: runCatching {
+                SiteConfigFirestoreRepository(appContext)
+            }.onFailure { err ->
+                Log.e(CLOUD_CTRL_TAG, "Failed to initialize SiteConfigFirestoreRepository", err)
+            }.getOrNull()?.also { siteConfigRepo = it }
         }
     }
 
@@ -258,6 +277,67 @@ internal class CloudSyncController(
                 val msg = e.localizedMessage ?: "Sync failed"
                 _uiState.update { it.copy(isSyncing = false, lastError = msg) }
                 setStatusMessage(msg)
+            }
+        }
+    }
+
+    fun syncSiteConfigsFromFirestore(targetDao: ScrapingTargetDao, silent: Boolean = false) {
+        val repo = siteConfigRepoOrNull()
+        val isTr = preferences.value.language == AppLanguage.TR
+        if (repo == null) {
+            if (!silent) {
+                setStatusMessage(
+                    if (isTr) "Firestore kuralları için Google ile giriş yapın (girişsiz GitHub yedeğini kullanabilirsiniz)"
+                    else "Sign in with Google for Firestore rules (or use login-free GitHub sync)"
+                )
+            }
+            return
+        }
+        if (SiteConfigRegistry.state.value.isSyncing) return
+        scope.launch {
+            SiteConfigRegistry.setSyncing(true)
+            try {
+                val res = repo.fetchPublicSiteConfigs()
+                res.fold(
+                    onSuccess = { specs ->
+                        if (specs.isEmpty()) {
+                            SiteConfigRegistry.setSyncing(false)
+                            if (!silent) {
+                                setStatusMessage(
+                                    if (isTr) "Firestore'da yayınlanmış kural bulunamadı; GitHub/yerel kurallar aktif"
+                                    else "No published rules in Firestore yet; GitHub/local rules active"
+                                )
+                            }
+                            return@fold
+                        }
+                        val report = SiteConfigRegistry.applyRemoteConfigs(
+                            remoteSpecs = specs,
+                            sourceLabel = SiteConfigSourceLabels.FIRESTORE,
+                            targetDao = targetDao
+                        )
+                        if (!silent) {
+                            setStatusMessage(
+                                if (isTr) {
+                                    "Firestore'dan ${specs.size} site kuralı alındı (${report.domainsChangedCount} alan adı güncellendi)"
+                                } else {
+                                    "Synced ${specs.size} site rules from Firestore (${report.domainsChangedCount} domains updated)"
+                                }
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        val msg = err.localizedMessage ?: "Firestore rule sync failed"
+                        SiteConfigRegistry.setSyncError(msg)
+                        if (!silent) setStatusMessage(msg)
+                    }
+                )
+            } catch (e: CancellationException) {
+                SiteConfigRegistry.setSyncing(false, clearError = false)
+                throw e
+            } catch (e: Exception) {
+                val msg = e.localizedMessage ?: "Firestore rule sync failed"
+                SiteConfigRegistry.setSyncError(msg)
+                if (!silent) setStatusMessage(msg)
             }
         }
     }

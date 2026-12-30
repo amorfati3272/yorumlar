@@ -36,7 +36,9 @@ data class UserPreferences(
     val dailyChallengeDate: String = "",
     val dailyChallengeResultsCsv: String = "",
     val hiddenMediaTitles: Set<String> = emptySet(),
-    val cloudAutoSyncEnabled: Boolean = true
+    val cloudAutoSyncEnabled: Boolean = true,
+    val headerTitleOnRight: Boolean = true,
+    val hasSeenHeaderCycleHint: Boolean = false
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -64,6 +66,8 @@ class PreferencesRepository(private val context: Context) {
         val CATALOGS_CINEMETA_DEFAULT_V2 = booleanPreferencesKey("catalogs_cinemeta_default_v2")
         val COMMUNITY_TRAKT_LB_ONLY_V2 = booleanPreferencesKey("community_trakt_lb_only_v2")
         val CLOUD_AUTO_SYNC_ENABLED = booleanPreferencesKey("cloud_auto_sync_enabled")
+        val HEADER_TITLE_ON_RIGHT = booleanPreferencesKey("header_title_on_right")
+        val HEADER_CYCLE_HINT_SEEN = booleanPreferencesKey("header_cycle_hint_seen")
     }
 
     val preferences: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -90,7 +94,9 @@ class PreferencesRepository(private val context: Context) {
             dailyChallengeDate = prefs[Keys.DAILY_CHALLENGE_DATE] ?: "",
             dailyChallengeResultsCsv = prefs[Keys.DAILY_CHALLENGE_RESULTS] ?: "",
             hiddenMediaTitles = prefs[Keys.HIDDEN_MEDIA_TITLES] ?: emptySet(),
-            cloudAutoSyncEnabled = prefs[Keys.CLOUD_AUTO_SYNC_ENABLED] ?: true
+            cloudAutoSyncEnabled = prefs[Keys.CLOUD_AUTO_SYNC_ENABLED] ?: true,
+            headerTitleOnRight = prefs[Keys.HEADER_TITLE_ON_RIGHT] ?: true,
+            hasSeenHeaderCycleHint = prefs[Keys.HEADER_CYCLE_HINT_SEEN] ?: false
         )
     }
 
@@ -112,6 +118,14 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setCloudAutoSyncEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.CLOUD_AUTO_SYNC_ENABLED] = enabled }
+    }
+
+    suspend fun setHeaderTitleOnRight(onRight: Boolean) {
+        context.dataStore.edit { it[Keys.HEADER_TITLE_ON_RIGHT] = onRight }
+    }
+
+    suspend fun setHasSeenHeaderCycleHint(seen: Boolean) {
+        context.dataStore.edit { it[Keys.HEADER_CYCLE_HINT_SEEN] = seen }
     }
 
     suspend fun setApiKeys(

@@ -2,9 +2,12 @@ package com.example
 
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
 import com.example.data.local.AggregatedCommentEntity
 import com.example.data.local.MediaItemEntity
 import com.example.data.local.YorumlarDatabase
@@ -94,38 +97,93 @@ class AppSmokeCrashTest {
 
         composeRule.waitForIdle()
 
-        // App starts on Discover (swapped with Feed), has no Settings shortcut, and search starts collapsed behind top button
+        // App starts on Discover (swapped with Feed), shows 1-time header hint pill until cycled, has no Settings shortcut, and search starts collapsed behind top button
         composeRule.onNodeWithTag("discover_catalogs_settings_btn").assertDoesNotExist()
+        composeRule.onNodeWithTag("discover_refresh_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("header_cycle_hint_pill").assertExists()
+        composeRule.onNodeWithTag("discover_scope_cycle_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("header_cycle_hint_pill").assertDoesNotExist()
+        composeRule.onNodeWithTag("discover_scope_cycle_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("discover_scope_cycle_btn").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("discover_search_toggle_btn").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("discover_search_input").assertExists()
         composeRule.onNodeWithTag("discover_search_toggle_btn").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("discover_filter_NUVIO").assertDoesNotExist()
+        composeRule.onNodeWithTag("discover_filter_TRAKT").assertDoesNotExist()
+        composeRule.onNodeWithTag("discover_list")
+            .performScrollToNode(hasTestTag("discover_filter_Drama"))
+        composeRule.onNodeWithTag("discover_filter_Drama").assertExists()
+        composeRule.onNodeWithTag("discover_filter_Drama").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("discover_filter_Drama").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("discover_list")
+            .performScrollToNode(hasTestTag("decision_assistant_toggle"))
         composeRule.onNodeWithTag("decision_assistant_toggle").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("discover_list")
+            .performScrollToNode(hasTestTag("mood_filters_row"))
+        composeRule.onNodeWithTag("mood_format_MOVIE").performClick()
+        composeRule.onNodeWithTag("mood_filters_row")
+            .performScrollToNode(hasTestTag("mood_exclude_library_chip"))
+        composeRule.onNodeWithTag("mood_exclude_library_chip").performClick()
+        composeRule.onNodeWithTag("discover_list")
+            .performScrollToNode(hasTestTag("mood_surprise_btn"))
+        composeRule.onNodeWithTag("mood_custom_query_input").assertExists()
+        composeRule.onNodeWithTag("mood_surprise_btn").assertExists()
+        composeRule.waitForIdle()
 
-        // Navigate to Feed (now 2nd tab) and verify Featured -> For You -> Random modes
+        // Navigate to Feed (now 2nd tab), cycle modes, and test new Comments Search & Sort chips
         composeRule.onNodeWithTag("nav_dashboard").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("feed_mode_HIGHLIGHTS").assertExists()
-        composeRule.onNodeWithTag("feed_mode_FOR_YOU").performClick()
+        composeRule.onNodeWithTag("dashboard_mode_cycle_btn").assertExists()
+        composeRule.onNodeWithTag("dashboard_random_feed_btn").assertDoesNotExist()
+        composeRule.onNodeWithTag("dashboard_search_toggle_btn").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("feed_mode_DISCOVER").performClick()
+        composeRule.onNodeWithTag("dashboard_search_input").assertExists()
+        composeRule.onNodeWithTag("dashboard_search_toggle_btn").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("feed_mode_HIGHLIGHTS").performClick()
+        composeRule.onNodeWithTag("dashboard_list")
+            .performScrollToNode(hasTestTag("dashboard_sort_DETAILED"))
+        composeRule.onNodeWithTag("dashboard_sort_DETAILED").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dashboard_sort_SENTIMENT").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dashboard_sort_NEWEST").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dashboard_list").performScrollToNode(hasTestTag("dashboard_mode_cycle_btn"))
+        composeRule.onNodeWithTag("dashboard_mode_cycle_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dashboard_mode_cycle_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("dashboard_mode_cycle_btn").performClick()
         composeRule.waitForIdle()
 
-        // Navigate to Library, switch tabs, and test 2-option Add Menu -> Compare Dock
+        // Navigate to Library, cycle sections via header title (no duplicate segmented bar), and test 2-option Add Menu -> Compare Dock
         composeRule.onNodeWithTag("nav_library").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("library_tab_saved_comments").performClick()
+        composeRule.onNodeWithTag("library_tab_media").assertDoesNotExist()
+        composeRule.onNodeWithTag("library_title_cycle_btn").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("library_tab_stats").performClick()
+        composeRule.onNodeWithTag("library_title_cycle_btn").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("library_tab_media").performClick()
+        composeRule.onNodeWithTag("library_title_cycle_btn").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("library_media_grid")
             .performScrollToNode(hasTestTag("media_card_tt0903747"))
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("media_card_tt0903747").performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("library_compare_select_bar").assertExists()
+        composeRule.onNodeWithTag("library_compare_select_done_btn").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("library_compare_select_bar").assertDoesNotExist()
+        composeRule.onNodeWithTag("compare_dock_clear_btn").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("media_card_menu_tt0903747").performClick()
         composeRule.waitForIdle()
@@ -134,7 +192,7 @@ class AppSmokeCrashTest {
         composeRule.onNodeWithTag("compare_dock_clear_btn").performClick()
         composeRule.waitForIdle()
 
-        // Test Library search toggle button and open both TV show and Movie detail screens with hero banners
+        // Test Library search toggle button and open both TV show and Movie detail screens with hero banners + consensus card
         composeRule.onNodeWithTag("library_search_toggle_btn").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("library_metadata_search_input").assertExists()
@@ -142,6 +200,16 @@ class AppSmokeCrashTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("media_card_tt0903747").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("series_overview_list")
+            .performScrollToNode(hasTestTag("series_tab_comments"))
+        composeRule.onNodeWithTag("series_tab_comments").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("series_overview_list")
+            .performScrollToNode(hasTestTag("series_consensus_card"))
+        composeRule.onNodeWithTag("series_consensus_card").assertExists()
+        composeRule.onNodeWithTag("series_consensus_tldr_btn").assertExists()
+        composeRule.onNodeWithTag("series_overview_list").performScrollToIndex(0)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("series_back_button").performClick()
         composeRule.waitForIdle()
@@ -180,7 +248,8 @@ class AppSmokeCrashTest {
         composeRule.onNodeWithTag("source_group_chip_COMMUNITY").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_verification_tasks_card").assertDoesNotExist()
-        composeRule.onNodeWithTag("settings_tab_general").performClick()
+        composeRule.onNodeWithTag("settings_tab_general").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_title_cycle_btn").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_verification_tasks_card").assertExists()
         composeRule.onNodeWithTag("settings_start_verification_tasks_btn").assertExists()
@@ -194,6 +263,12 @@ class AppSmokeCrashTest {
         composeRule.onNodeWithTag("theme_chip_light").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("theme_chip_dark").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasTestTag("header_align_left_chip"))
+        composeRule.onNodeWithTag("header_align_left_chip").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("header_align_right_chip").performClick()
         composeRule.waitForIdle()
 
         // Verify community scraper defaults: only trakt & letterboxd enabled

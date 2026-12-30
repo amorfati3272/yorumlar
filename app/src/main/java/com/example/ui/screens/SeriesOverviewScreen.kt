@@ -104,6 +104,7 @@ fun SeriesOverviewScreen(
     aiState: AiAnalysisUiState,
     pendingCloudflareTasks: List<CloudflareChallengeTask>,
     lastScanReports: List<com.example.data.network.SourceScanReport> = emptyList(),
+    isRepairingDomains: Boolean = false,
     onBack: () -> Unit,
     onToggleLibrary: (MediaItemEntity) -> Unit,
     onToggleCompare: (MediaItemEntity) -> Unit = {},
@@ -113,6 +114,8 @@ fun SeriesOverviewScreen(
     onToggleFavorite: (AggregatedCommentEntity) -> Unit,
     onTranslateComment: (AggregatedCommentEntity) -> Unit,
     onSolveCloudflareTask: (CloudflareChallengeTask) -> Unit,
+    onRepairFailingDomains: ((List<String>) -> Unit)? = null,
+    onVerifyAllCloudflareTasks: ((List<CloudflareChallengeTask>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -180,7 +183,8 @@ fun SeriesOverviewScreen(
         LazyColumn(
             modifier = Modifier
                 .widthIn(max = 800.dp)
-                .fillMaxSize(),
+                .fillMaxSize()
+                .testTag("series_overview_list"),
             contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -228,12 +232,10 @@ fun SeriesOverviewScreen(
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Black.copy(alpha = 0.58f),
-                                        Color.Black.copy(alpha = 0.16f),
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.86f),
-                                        MaterialTheme.colorScheme.background
-                                    )
+                                    0.0f to Color.Black.copy(alpha = 0.64f),
+                                    0.30f to Color.Black.copy(alpha = 0.34f),
+                                    0.56f to MaterialTheme.colorScheme.background.copy(alpha = 0.90f),
+                                    0.86f to MaterialTheme.colorScheme.background
                                 )
                             )
                     )
@@ -243,74 +245,13 @@ fun SeriesOverviewScreen(
                             .background(
                                 Brush.horizontalGradient(
                                     colors = listOf(
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.45f),
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
                                         Color.Transparent,
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.25f)
+                                        MaterialTheme.colorScheme.background.copy(alpha = 0.32f)
                                     )
                                 )
                             )
                     )
-
-                    // Top Navigation Row
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                            .align(Alignment.TopCenter),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier.testTag("series_back_button")
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color.Black.copy(alpha = 0.55f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                    contentDescription = strings.backLabel,
-                                    tint = Color.White,
-                                    modifier = Modifier.padding(8.dp)
-                                )
-                            }
-                        }
-
-                        var addMenuExpanded by remember { mutableStateOf(false) }
-                        Box {
-                            IconButton(
-                                onClick = { addMenuExpanded = true },
-                                modifier = Modifier.testTag("series_bookmark_button")
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (isTracked || isInCompare) {
-                                        MaterialTheme.colorScheme.secondary
-                                    } else {
-                                        Color.Black.copy(alpha = 0.55f)
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = if (isTracked) Icons.Outlined.BookmarkAdded else Icons.Outlined.BookmarkAdd,
-                                        contentDescription = if (isTracked) strings.discoverAdded else strings.addMedia,
-                                        tint = if (isTracked || isInCompare) MaterialTheme.colorScheme.onSecondary else Color.White,
-                                        modifier = Modifier.padding(8.dp)
-                                    )
-                                }
-                            }
-                            MediaAddActionMenu(
-                                expanded = addMenuExpanded,
-                                isTracked = isTracked,
-                                isInCompare = isInCompare,
-                                compareCount = compareQueueCount,
-                                onDismiss = { addMenuExpanded = false },
-                                onToggleLibrary = { onToggleLibrary(media) },
-                                onToggleCompare = { onToggleCompare(media) },
-                                allowRemoveFromLibrary = true
-                            )
-                        }
-                    }
 
                     // Bottom Poster + Metadata Block
                     Row(
@@ -446,8 +387,18 @@ fun SeriesOverviewScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 if (detail.status.isNotBlank()) {
+                                    val localizedStatus = remember(detail.status, isTurkishUi) {
+                                        if (!isTurkishUi) detail.status
+                                        else when (detail.status.trim().lowercase()) {
+                                            "running", "returning series", "in production" -> "Devam Ediyor"
+                                            "ended", "canceled", "cancelled" -> "Final Yaptı"
+                                            "to be determined", "tbd" -> "Belirsiz"
+                                            "in development", "planned" -> "Geliştiriliyor"
+                                            else -> detail.status
+                                        }
+                                    }
                                     Text(
-                                        text = detail.status,
+                                        text = localizedStatus,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.secondary
                                     )
@@ -482,7 +433,9 @@ fun SeriesOverviewScreen(
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.secondary,
-                            contentColor = MaterialTheme.colorScheme.onSecondary
+                            contentColor = MaterialTheme.colorScheme.onSecondary,
+                            disabledContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            disabledContentColor = MaterialTheme.colorScheme.onSecondaryContainer
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -493,7 +446,7 @@ fun SeriesOverviewScreen(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(17.dp),
                                 strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onSecondary
+                                color = MaterialTheme.colorScheme.secondary
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(strings.scanningStatus, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -646,7 +599,8 @@ fun SeriesOverviewScreen(
                         CloudflarePendingStrip(
                             tasks = pendingCloudflareTasks,
                             onSolveTask = onSolveCloudflareTask,
-                            modifier = Modifier.padding(horizontal = 16.dp)
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            onVerifyAll = onVerifyAllCloudflareTasks
                         )
                     }
                 }
@@ -656,70 +610,23 @@ fun SeriesOverviewScreen(
                         com.example.ui.components.ScanDiagnosticsStrip(
                             reports = lastScanReports,
                             isTurkish = isTurkishUi,
+                            isRepairingDomains = isRepairingDomains,
+                            onRepairFailingDomains = onRepairFailingDomains,
                             modifier = Modifier.padding(horizontal = 16.dp)
                         )
                     }
                 }
 
-                if (aiState is AiAnalysisUiState.Loading) {
-                    item {
-                        LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp)
+                if (seriesComments.isNotEmpty() || aiState is AiAnalysisUiState.Loading || aiState is AiAnalysisUiState.Error) {
+                    item(key = "series_community_consensus") {
+                        SeriesCommunityConsensusCard(
+                            comments = seriesComments,
+                            topics = extractedTopics,
+                            aiState = aiState,
+                            isTurkish = isTurkishUi,
+                            onAnalyzeClick = { onAnalyzeComments(filteredComments.ifEmpty { seriesComments }) },
+                            modifier = Modifier.padding(horizontal = 16.dp)
                         )
-                    }
-                } else if (aiState is AiAnalysisUiState.Success && aiState.summary.isNotBlank()) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        Icons.Outlined.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = strings.aiConsensusTitle,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                                    )
-                                }
-                                Text(
-                                    text = aiState.summary,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                    }
-                } else if (aiState is AiAnalysisUiState.Error) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp)
-                        ) {
-                            Text(
-                                text = "${strings.aiErrorPrefix}${aiState.message}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                            )
-                        }
                     }
                 }
 
@@ -851,6 +758,68 @@ fun SeriesOverviewScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // Pinned Top Navigation Row (stays accessible across scroll)
+        Row(
+            modifier = Modifier
+                .widthIn(max = 800.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .align(Alignment.TopCenter),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.testTag("series_back_button")
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.65f)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = strings.backLabel,
+                        tint = Color.White,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+            }
+
+            var addMenuExpanded by remember { mutableStateOf(false) }
+            Box {
+                IconButton(
+                    onClick = { addMenuExpanded = true },
+                    modifier = Modifier.testTag("series_bookmark_button")
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isTracked || isInCompare) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            Color.Black.copy(alpha = 0.65f)
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (isTracked) Icons.Outlined.BookmarkAdded else Icons.Outlined.BookmarkAdd,
+                            contentDescription = if (isTracked) strings.discoverAdded else strings.addMedia,
+                            tint = if (isTracked || isInCompare) MaterialTheme.colorScheme.onSecondary else Color.White,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                }
+                MediaAddActionMenu(
+                    expanded = addMenuExpanded,
+                    isTracked = isTracked,
+                    isInCompare = isInCompare,
+                    compareCount = compareQueueCount,
+                    onDismiss = { addMenuExpanded = false },
+                    onToggleLibrary = { onToggleLibrary(media) },
+                    onToggleCompare = { onToggleCompare(media) },
+                    allowRemoveFromLibrary = true
+                )
             }
         }
     }

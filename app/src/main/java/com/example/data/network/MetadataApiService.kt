@@ -150,6 +150,12 @@ class MetadataApiService {
         preferTurkish: Boolean = true
     ): DiscoverCatalog = discoverFetcher.fetchDiscoverCatalog(enabledCatalogIds, preferTurkish)
 
+    suspend fun fetchGenreCatalog(
+        genreKey: String,
+        mediaScope: String,
+        preferTurkish: Boolean = true
+    ): List<MediaItemEntity> = discoverFetcher.fetchGenreCatalog(genreKey, mediaScope, preferTurkish)
+
     suspend fun fetchEpisodes(tvmazeId: Int): List<EpisodeInfo> =
         localizationHelper.fetchEpisodes(tvmazeId)
 

@@ -1,0 +1,23 @@
+{
+  "siteId": "tmdb",
+  "name": "TMDB Community",
+  "sourceGroup": "COMMUNITY",
+  "categories": ["Global", "Film", "Dizi", "Topluluk"],
+  "activeDomain": "www.themoviedb.org",
+  "candidateDomains": ["www.themoviedb.org"],
+  "protectionType": "NONE",
+  "defaultEnabled": false,
+  "fetchMode": "STATIC_HTML",
+  "searchMethod": "GET",
+  "searchPathTemplate": "/search?query={query}",
+  "searchFormParam": "query",
+  "resultLinkSelector": ".card a.result[href], .search_results a[href]",
+  "commentItemSelector": ".review_container .card, .review_container .content",
+  "authorSelector": "h3 a, .info a",
+  "bodySelector": ".teaser, .content p",
+  "dateSelector": "h5, time",
+  "ratingSelector": ".rating",
+  "minCommentLength": 16,
+  "configVersion": 1,
+  "notes": "TMDB API v3 + web review scraping"
+}

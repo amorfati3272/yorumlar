@@ -70,7 +70,7 @@ data class NavDestinationItem(
 )
 
 /**
- * Compact (Phone) floating pill navigation bar with an animated active label capsule.
+ * Compact (Phone) floating pill navigation bar with clean icon-only tabs.
  */
 @Composable
 fun FloatingBottomNavPill(
@@ -82,7 +82,7 @@ fun FloatingBottomNavPill(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 18.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
@@ -99,8 +99,8 @@ fun FloatingBottomNavPill(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 items.forEach { item ->
@@ -126,8 +126,9 @@ fun FloatingBottomNavPill(
                         label = "pill_tint_${item.route}"
                     )
 
-                    Row(
+                    Box(
                         modifier = Modifier
+                            .weight(1f)
                             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .height(48.dp)
                             .clip(RoundedCornerShape(24.dp))
@@ -156,36 +157,15 @@ fun FloatingBottomNavPill(
                                 selected = isSelected
                                 contentDescription = item.label
                             }
-                            .padding(horizontal = if (isSelected) 14.dp else 13.dp)
                             .testTag(item.testTag),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
                             contentDescription = null,
                             tint = contentTint,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(23.dp)
                         )
-                        AnimatedVisibility(
-                            visible = isSelected,
-                            enter = fadeIn() + expandHorizontally(),
-                            exit = fadeOut() + shrinkHorizontally()
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = item.label,
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = contentTint,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
                     }
                 }
             }

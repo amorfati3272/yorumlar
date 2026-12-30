@@ -47,15 +47,26 @@ import com.example.ui.viewmodel.MoodRecUiState
 fun DecisionAssistantCard(
     knownMedia: List<MediaItemEntity>,
     moodState: MoodRecUiState,
-    onSelectMood: (moodKey: String, moodPromptLabel: String) -> Unit,
+    onSelectMood: (
+        moodKey: String,
+        moodPromptLabel: String,
+        formatFilter: String,
+        lengthFilter: String,
+        excludeLibrary: Boolean,
+        customQuery: String
+    ) -> Unit,
     onOpenMediaByTitle: (String) -> Unit,
+    trackedIds: Set<String> = emptySet(),
+    compareQueueIds: Set<String> = emptySet(),
+    onAddToLibrary: (MediaItemEntity) -> Unit = {},
+    onToggleCompare: (MediaItemEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
     var expanded by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(moodState) {
-        if (moodState !is MoodRecUiState.Idle) {
+        if (moodState is MoodRecUiState.Loading || moodState is MoodRecUiState.Error) {
             expanded = true
         }
     }
@@ -143,6 +154,10 @@ fun DecisionAssistantCard(
                         knownMedia = knownMedia,
                         onSelectMood = onSelectMood,
                         onOpenMediaByTitle = onOpenMediaByTitle,
+                        trackedIds = trackedIds,
+                        compareQueueIds = compareQueueIds,
+                        onAddToLibrary = onAddToLibrary,
+                        onToggleCompare = onToggleCompare,
                         embedded = true
                     )
                 }

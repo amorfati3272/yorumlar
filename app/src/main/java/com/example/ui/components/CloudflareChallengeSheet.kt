@@ -2,9 +2,12 @@ package com.example.ui.components
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.os.Build
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -62,9 +65,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.network.CloudflareChallengeTask
 import com.example.data.network.CloudflareCookieStore
+import com.example.data.network.WebViewHtmlFetcher
 import com.example.i18n.LocalAppStrings
 import kotlinx.coroutines.delay
 import org.json.JSONTokener
+import java.io.ByteArrayInputStream
 
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -87,22 +92,30 @@ fun CloudflareChallengeSheet(
     var hasNotifiedCleared by remember(task.targetId, task.challengeUrl) { mutableStateOf(false) }
     var pageLoadedOnce by remember(task.targetId, task.challengeUrl) { mutableStateOf(false) }
     var mainFrameError by remember(task.targetId, task.challengeUrl) { mutableStateOf<String?>(null) }
+    var rendererCrashed by remember(task.targetId, task.challengeUrl) { mutableStateOf(false) }
+    var reloadNonce by remember(task.targetId, task.challengeUrl) { mutableStateOf(0) }
 
     fun finishWithDomCapture(wv: WebView?) {
         if (hasNotifiedCleared) return
         hasNotifiedCleared = true
-        CookieManager.getInstance().flush()
-        if (wv == null) {
+        runCatching { CookieManager.getInstance().flush() }
+        if (wv == null || rendererCrashed) {
             onCleared(task, null, task.challengeUrl)
             return
         }
         val currentUrl = wv.url ?: task.challengeUrl
-        wv.evaluateJavascript("document.documentElement.outerHTML") { raw ->
-            val decoded = runCatching {
-                if (raw.isNullOrBlank() || raw == "null") null
-                else JSONTokener(raw).nextValue() as? String
-            }.getOrNull()
-            onCleared(task, decoded, currentUrl)
+        val dispatched = runCatching {
+            wv.evaluateJavascript("document.documentElement.outerHTML") { raw ->
+                val decoded = runCatching {
+                    if (raw.isNullOrBlank() || raw == "null") null
+                    else JSONTokener(raw).nextValue() as? String
+                }.getOrNull()
+                onCleared(task, decoded, currentUrl)
+            }
+            true
+        }.getOrDefault(false)
+        if (!dispatched) {
+            onCleared(task, null, currentUrl)
         }
     }
 
@@ -119,41 +132,47 @@ fun CloudflareChallengeSheet(
         while (!hasNotifiedCleared) {
             val hasCfCookie = CloudflareCookieStore.hasClearanceCookie(task.domain)
             val wv = webViewRef
-            if (wv != null && pageLoadedOnce && mainFrameError == null) {
-                wv.evaluateJavascript(
-                    "(function(){var t=(document.title||'').toLowerCase();var u=(location.href||'').toLowerCase();var b=(document.body?document.body.innerText:'').trim();var hasDom=!!document.querySelector('#challenge-running,#challenge-form,#cf-challenge-running,.cf-browser-verification');return JSON.stringify({title:t,url:u,len:b.length,head:b.slice(0,500).toLowerCase(),dom:hasDom});})();"
-                ) { raw ->
-                    val decoded = runCatching {
-                        if (raw.isNullOrBlank() || raw == "null") null
-                        else org.json.JSONObject(JSONTokener(raw).nextValue() as String)
-                    }.getOrNull() ?: return@evaluateJavascript
-                    val title = decoded.optString("title")
-                    val currentUrl = decoded.optString("url")
-                    val bodyLen = decoded.optInt("len", 0)
-                    val head = decoded.optString("head")
-                    val hasDom = decoded.optBoolean("dom", false)
-                    val isDeadOrSeized = CloudflareCookieStore.isSeizedOrErrorPage(currentUrl, "$title $head")
-                    if (isDeadOrSeized) {
-                        mainFrameError = "Offline / Seized"
-                        showWebView = true
-                        return@evaluateJavascript
-                    }
-                    val stillChallenge = hasDom ||
-                        title.contains("just a moment") ||
-                        title.contains("attention required") ||
-                        title.contains("güvenlik doğrulaması") ||
-                        title.contains("security check") ||
-                        title.contains("ddos-guard") ||
-                        (bodyLen < 1_000 && (
-                            head.contains("checking your browser") ||
-                                head.contains("güvenlik doğrulaması") ||
-                                head.contains("verify you are human") ||
-                                head.contains("verifying you are human") ||
-                                head.contains("enable javascript and cookies") ||
-                                head.contains("please wait while we verify")
-                            ))
-                    if (!stillChallenge && (hasCfCookie || bodyLen > 450)) {
-                        finishWithDomCapture(wv)
+            if (wv != null && !rendererCrashed && pageLoadedOnce && mainFrameError == null) {
+                runCatching {
+                    wv.evaluateJavascript(
+                        "(function(){var t=(document.title||'').toLowerCase();var u=(location.href||'').toLowerCase();var b=(document.body?document.body.innerText:'').trim();var hasDom=!!document.querySelector('#challenge-running,#challenge-form,#cf-challenge-running,.cf-browser-verification');return JSON.stringify({title:t,url:u,len:b.length,head:b.slice(0,500).toLowerCase(),dom:hasDom});})();"
+                    ) { raw ->
+                        val decoded = runCatching {
+                            if (raw.isNullOrBlank() || raw == "null") null
+                            else org.json.JSONObject(JSONTokener(raw).nextValue() as String)
+                        }.getOrNull() ?: return@evaluateJavascript
+                        val title = decoded.optString("title")
+                        val currentUrl = decoded.optString("url")
+                        val bodyLen = decoded.optInt("len", 0)
+                        val head = decoded.optString("head")
+                        val hasDom = decoded.optBoolean("dom", false)
+                        val isDeadOrSeized = CloudflareCookieStore.isSeizedOrErrorPage(currentUrl, "$title $head")
+                        if (isDeadOrSeized) {
+                            mainFrameError = "Offline / Seized"
+                            showWebView = true
+                            return@evaluateJavascript
+                        }
+                        val isErrorTitle = title.contains("404") ||
+                            title.contains("not found") ||
+                            title.contains("bulunamadı") ||
+                            title.contains("error")
+                        val stillChallenge = hasDom ||
+                            title.contains("just a moment") ||
+                            title.contains("attention required") ||
+                            title.contains("güvenlik doğrulaması") ||
+                            title.contains("security check") ||
+                            title.contains("ddos-guard") ||
+                            (bodyLen < 1_000 && (
+                                head.contains("checking your browser") ||
+                                    head.contains("güvenlik doğrulaması") ||
+                                    head.contains("verify you are human") ||
+                                    head.contains("verifying you are human") ||
+                                    head.contains("enable javascript and cookies") ||
+                                    head.contains("please wait while we verify")
+                                ))
+                        if (!stillChallenge && !isErrorTitle && (hasCfCookie || bodyLen > 1_200)) {
+                            finishWithDomCapture(wv)
+                        }
                     }
                 }
             }
@@ -163,8 +182,17 @@ fun CloudflareChallengeSheet(
 
     DisposableEffect(task.targetId, task.challengeUrl) {
         onDispose {
-            webViewRef?.stopLoading()
-            webViewRef?.destroy()
+            runCatching {
+                webViewRef?.let { wv ->
+                    wv.stopLoading()
+                    wv.webChromeClient = null
+                    if (!rendererCrashed) {
+                        wv.loadUrl("about:blank")
+                    }
+                    wv.removeAllViews()
+                    wv.destroy()
+                }
+            }
             webViewRef = null
         }
     }
@@ -257,63 +285,137 @@ fun CloudflareChallengeSheet(
                     .clip(RoundedCornerShape(18.dp))
                     .background(MaterialTheme.colorScheme.background)
             ) {
-                key(task.targetId, task.challengeUrl) {
-                    AndroidView(
-                        factory = { context ->
-                            WebView(context).apply {
-                                val cookieManager = CookieManager.getInstance()
-                                cookieManager.setAcceptCookie(true)
-                                cookieManager.setAcceptThirdPartyCookies(this, true)
+                if (!rendererCrashed) {
+                    key(task.targetId, task.challengeUrl, reloadNonce) {
+                        AndroidView(
+                            factory = { context ->
+                                WebView(context).apply {
+                                    val cookieManager = CookieManager.getInstance()
+                                    cookieManager.setAcceptCookie(true)
+                                    cookieManager.setAcceptThirdPartyCookies(this, true)
 
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.userAgentString = CloudflareCookieStore.USER_AGENT
-                                settings.useWideViewPort = true
-                                settings.loadWithOverviewMode = true
-                                settings.cacheMode = WebSettings.LOAD_DEFAULT
-
-                                webChromeClient = WebChromeClient()
-                                webViewClient = object : WebViewClient() {
-                                    override fun shouldOverrideUrlLoading(
-                                        view: WebView?,
-                                        request: WebResourceRequest?
-                                    ): Boolean = false
-
-                                    override fun onPageStarted(
-                                        view: WebView?,
-                                        url: String?,
-                                        favicon: Bitmap?
-                                    ) {
-                                        super.onPageStarted(view, url, favicon)
-                                        mainFrameError = null
+                                    settings.javaScriptEnabled = true
+                                    settings.domStorageEnabled = true
+                                    settings.useWideViewPort = true
+                                    settings.loadWithOverviewMode = true
+                                    settings.mediaPlaybackRequiresUserGesture = true
+                                    settings.setSupportMultipleWindows(false)
+                                    settings.javaScriptCanOpenWindowsAutomatically = false
+                                    settings.allowFileAccess = false
+                                    settings.allowContentAccess = false
+                                    settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        settings.safeBrowsingEnabled = false
                                     }
 
-                                    override fun onReceivedError(
-                                        view: WebView?,
-                                        request: WebResourceRequest?,
-                                        error: android.webkit.WebResourceError?
-                                    ) {
-                                        super.onReceivedError(view, request, error)
-                                        if (request?.isForMainFrame == true) {
-                                            mainFrameError = error?.description?.toString().orEmpty().ifBlank { "Load error" }
+                                    webChromeClient = WebChromeClient()
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(
+                                            view: WebView?,
+                                            request: WebResourceRequest?
+                                        ): Boolean = false
+
+                                        override fun shouldInterceptRequest(
+                                            view: WebView?,
+                                            request: WebResourceRequest?
+                                        ): WebResourceResponse? {
+                                            if (request != null && !request.isForMainFrame) {
+                                                val reqUrl = request.url?.toString().orEmpty()
+                                                if (reqUrl.isNotBlank() &&
+                                                    WebViewHtmlFetcher.shouldDropHeavyMediaOrAd(task.domain, reqUrl)
+                                                ) {
+                                                    return WebResourceResponse(
+                                                        "text/plain",
+                                                        "utf-8",
+                                                        ByteArrayInputStream(ByteArray(0))
+                                                    )
+                                                }
+                                            }
+                                            return super.shouldInterceptRequest(view, request)
+                                        }
+
+                                        override fun onPageStarted(
+                                            view: WebView?,
+                                            url: String?,
+                                            favicon: Bitmap?
+                                        ) {
+                                            super.onPageStarted(view, url, favicon)
+                                            mainFrameError = null
+                                        }
+
+                                        override fun onReceivedError(
+                                            view: WebView?,
+                                            request: WebResourceRequest?,
+                                            error: android.webkit.WebResourceError?
+                                        ) {
+                                            super.onReceivedError(view, request, error)
+                                            if (request?.isForMainFrame == true) {
+                                                mainFrameError = error?.description?.toString().orEmpty().ifBlank { "Load error" }
+                                                showWebView = true
+                                            }
+                                        }
+
+                                        override fun onPageFinished(view: WebView?, url: String?) {
+                                            super.onPageFinished(view, url)
+                                            pageLoadedOnce = true
+                                            runCatching { CookieManager.getInstance().flush() }
+                                        }
+
+                                        override fun onRenderProcessGone(
+                                            view: WebView?,
+                                            detail: RenderProcessGoneDetail?
+                                        ): Boolean {
+                                            rendererCrashed = true
+                                            mainFrameError = "WebView renderer reset"
                                             showWebView = true
+                                            webViewRef = null
+                                            runCatching {
+                                                (view?.parent as? android.view.ViewGroup)?.removeView(view)
+                                                view?.destroy()
+                                            }
+                                            return true
                                         }
                                     }
-
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        super.onPageFinished(view, url)
-                                        pageLoadedOnce = true
-                                        CookieManager.getInstance().flush()
-                                    }
+                                    loadUrl(task.challengeUrl)
+                                    webViewRef = this
                                 }
-                                loadUrl(task.challengeUrl)
-                                webViewRef = this
-                            }
-                        },
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(if (showWebView) 1f else 0f)
+                        )
+                    }
+                } else {
+                    Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .alpha(if (showWebView) 1f else 0f)
-                    )
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(horizontal = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = strings.cfRendererResetTitle,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        FilledTonalButton(
+                            onClick = {
+                                rendererCrashed = false
+                                mainFrameError = null
+                                pageLoadedOnce = false
+                                reloadNonce++
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("cloudflare_reload_webview_button")
+                        ) {
+                            Text(strings.cfRendererResetAction)
+                        }
+                    }
                 }
 
                 androidx.compose.animation.AnimatedVisibility(

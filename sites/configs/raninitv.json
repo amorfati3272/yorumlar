@@ -1,0 +1,23 @@
+{
+  "siteId": "raninitv",
+  "name": "Ranini.tv",
+  "sourceGroup": "COMMUNITY",
+  "categories": ["Dizi", "Film", "Eleştiri"],
+  "activeDomain": "ranini.tv",
+  "candidateDomains": ["ranini.tv"],
+  "protectionType": "NONE",
+  "defaultEnabled": false,
+  "fetchMode": "DISQUS",
+  "searchMethod": "GET",
+  "searchPathTemplate": "/arama?q={query}",
+  "searchFormParam": "q",
+  "resultLinkSelector": ".news-item a[href], article a[href]",
+  "commentItemSelector": ".comment-item, #comments .comment",
+  "authorSelector": ".comment-author, .author-name",
+  "bodySelector": ".comment-text, .comment-body, p",
+  "dateSelector": "time, .date",
+  "dateAttr": "datetime",
+  "minCommentLength": 14,
+  "configVersion": 1,
+  "notes": "Turkish TV/media editorial portal with Disqus support"
+}

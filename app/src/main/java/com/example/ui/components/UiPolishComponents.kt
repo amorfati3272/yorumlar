@@ -30,11 +30,13 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -106,6 +108,7 @@ fun PosterAsyncImage(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    alignment: Alignment = Alignment.Center,
     fallbackIcon: ImageVector = Icons.Outlined.Movie
 ) {
     val context = LocalContext.current
@@ -144,6 +147,7 @@ fun PosterAsyncImage(
                 model = request,
                 contentDescription = contentDescription,
                 contentScale = contentScale,
+                alignment = alignment,
                 onSuccess = { isLoaded = true },
                 onError = { isError = true },
                 modifier = Modifier.fillMaxSize()
@@ -158,36 +162,51 @@ fun DiscoverLoadingSkeleton(modifier: Modifier = Modifier) {
         modifier = modifier
             .fillMaxWidth()
             .testTag("discover_loading_skeleton"),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        verticalArrangement = Arrangement.spacedBy(22.dp)
     ) {
         ShimmerBox(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(26.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .height(220.dp)
+                .height(316.dp)
         )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            repeat(4) {
+                ShimmerBox(
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier
+                        .width(74.dp)
+                        .height(36.dp)
+                )
+            }
+        }
         repeat(2) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 ShimmerBox(
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .padding(horizontal = 16.dp)
-                        .width(150.dp)
-                        .height(16.dp)
+                        .width(164.dp)
+                        .height(18.dp)
                 )
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     userScrollEnabled = false
                 ) {
                     items(4) {
                         Column(
-                            modifier = Modifier.width(114.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            modifier = Modifier.width(130.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             ShimmerBox(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(2f / 3f)
@@ -195,8 +214,8 @@ fun DiscoverLoadingSkeleton(modifier: Modifier = Modifier) {
                             ShimmerBox(
                                 shape = RoundedCornerShape(6.dp),
                                 modifier = Modifier
-                                    .fillMaxWidth(0.8f)
-                                    .height(11.dp)
+                                    .fillMaxWidth(0.78f)
+                                    .height(12.dp)
                             )
                         }
                     }
@@ -312,19 +331,21 @@ fun LiveScanProgressCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (title.isNotBlank()) "$title • ${strings.scanningStatus}" else strings.scanningStatus,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    text = title.ifBlank { strings.scanningStatus },
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
                 )
-                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "$completedSources/$totalSources ${strings.scanProgressSourcesSuffix} • $foundComments ${strings.commentsFound}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    text = "$completedSources/$totalSources ${strings.scanProgressSourcesActiveSuffix}",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
             if (totalSources > 0) {
@@ -343,6 +364,21 @@ fun LiveScanProgressCard(
                         .clip(RoundedCornerShape(4.dp))
                 )
             }
+            Text(
+                text = if (foundComments > 0) {
+                    "$foundComments ${strings.scanProgressNewCommentsFound}"
+                } else {
+                    strings.scanningStatus
+                },
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = if (foundComments > 0) {
+                    MaterialTheme.colorScheme.secondary
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -352,10 +388,12 @@ fun LiveScanProgressCard(
 fun CloudflarePendingStrip(
     tasks: List<CloudflareChallengeTask>,
     onSolveTask: (CloudflareChallengeTask) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onVerifyAll: ((List<CloudflareChallengeTask>) -> Unit)? = null
 ) {
     if (tasks.isEmpty()) return
     val strings = LocalAppStrings.current
+    val isTr = strings.navDiscover == "Keşfet"
     var expanded by rememberSaveable(tasks.size) { mutableStateOf(tasks.size <= 1) }
 
     Surface(
@@ -392,8 +430,7 @@ fun CloudflarePendingStrip(
                         text = "${tasks.size} ${strings.cfPendingCountSuffix}",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 2
                     )
                 }
                 Icon(
@@ -404,27 +441,59 @@ fun CloudflarePendingStrip(
             }
 
             AnimatedVisibility(visible = expanded) {
-                FlowRow(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    tasks.forEach { cfTask ->
-                        AssistChip(
-                            onClick = { onSolveTask(cfTask) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.Shield,
-                                    contentDescription = null,
-                                    tint = StatusCloudflare,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            },
-                            label = { Text("${cfTask.targetName} • ${strings.solveCloudflare}") },
-                            modifier = Modifier.testTag("quick_cf_chip_${cfTask.targetId}")
-                        )
+                    if (tasks.size > 1 && onVerifyAll != null) {
+                        FilledTonalButton(
+                            onClick = { onVerifyAll(tasks) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("cloudflare_verify_all_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Shield,
+                                contentDescription = null,
+                                tint = StatusCloudflare,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isTr) {
+                                    "Tümünü Sırayla Doğrula (${tasks.size})"
+                                } else {
+                                    "Verify All in Queue (${tasks.size})"
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 2
+                            )
+                        }
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        tasks.forEach { cfTask ->
+                            AssistChip(
+                                onClick = { onSolveTask(cfTask) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Shield,
+                                        contentDescription = null,
+                                        tint = StatusCloudflare,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                },
+                                label = { Text("${cfTask.targetName} • ${strings.solveCloudflare}") },
+                                modifier = Modifier.testTag("quick_cf_chip_${cfTask.targetId}")
+                            )
+                        }
                     }
                 }
             }
@@ -437,15 +506,46 @@ fun CloudflarePendingStrip(
 fun ScanDiagnosticsStrip(
     reports: List<com.example.data.network.SourceScanReport>,
     isTurkish: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isRepairingDomains: Boolean = false,
+    onRepairFailingDomains: ((List<String>) -> Unit)? = null
 ) {
-    val hitReports = remember(reports) { reports.filter { it.commentCount > 0 }.sortedByDescending { it.commentCount } }
-    val errorReports = remember(reports) {
-        reports.filter { !it.needsCloudflare && it.commentCount == 0 && !it.error.isNullOrBlank() }
+    val hitReports = remember(reports) {
+        reports.filter { it.commentCount > 0 }
+            .sortedWith(compareByDescending<com.example.data.network.SourceScanReport> { it.newCommentCount }.thenByDescending { it.commentCount })
     }
-    if (hitReports.isEmpty() && errorReports.isEmpty()) return
+    val actualErrorReports = remember(reports) {
+        reports.filter { !it.needsCloudflare && it.commentCount == 0 && isActualDomainFailure(it.error) }
+    }
+    val noMatchReports = remember(reports) {
+        reports.filter {
+            !it.needsCloudflare &&
+                it.commentCount == 0 &&
+                !it.error.isNullOrBlank() &&
+                !isActualDomainFailure(it.error)
+        }
+    }
+    if (hitReports.isEmpty() && actualErrorReports.isEmpty() && noMatchReports.isEmpty()) return
 
-    var showErrors by rememberSaveable(reports.size) { mutableStateOf(hitReports.size <= 2 && errorReports.isNotEmpty()) }
+    var showErrors by rememberSaveable(reports.size) {
+        mutableStateOf(hitReports.size <= 2 && actualErrorReports.isNotEmpty())
+    }
+
+    val headerText = remember(hitReports.size, actualErrorReports.size, noMatchReports.size, isTurkish) {
+        if (isTurkish) {
+            buildList {
+                add("${hitReports.size} sitede yorum bulundu")
+                if (noMatchReports.isNotEmpty()) add("${noMatchReports.size} sitede eşleşme yok")
+                if (actualErrorReports.isNotEmpty()) add("${actualErrorReports.size} bağlantı hatası")
+            }.joinToString(" • ")
+        } else {
+            buildList {
+                add("${hitReports.size} returned comments")
+                if (noMatchReports.isNotEmpty()) add("${noMatchReports.size} empty")
+                if (actualErrorReports.isNotEmpty()) add("${actualErrorReports.size} failed")
+            }.joinToString(" • ")
+        }
+    }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -459,23 +559,21 @@ fun ScanDiagnosticsStrip(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 40.dp)
+                    .defaultMinSize(minHeight = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable { showErrors = !showErrors },
+                    .clickable { showErrors = !showErrors }
+                    .padding(vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (isTurkish) {
-                        "${hitReports.size} site yorum döndü • ${errorReports.size} site boş/hatalı"
-                    } else {
-                        "${hitReports.size} returned comments • ${errorReports.size} empty/error"
-                    },
+                    text = headerText,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    maxLines = 2,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
                 )
                 Icon(
                     imageVector = if (showErrors) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
@@ -488,17 +586,24 @@ fun ScanDiagnosticsStrip(
                 FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = if (showErrors && errorReports.isNotEmpty()) 6.dp else 4.dp),
+                        .padding(bottom = if (showErrors && (actualErrorReports.isNotEmpty() || noMatchReports.isNotEmpty())) 6.dp else 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     hitReports.forEach { rep ->
+                        val countBadge = if (rep.newCommentCount > 0) {
+                            "+${rep.newCommentCount}"
+                        } else if (isTurkish) {
+                            "${rep.commentCount} (mevcut)"
+                        } else {
+                            "${rep.commentCount} (saved)"
+                        }
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f)
                         ) {
                             Text(
-                                text = "${rep.sourceName}: +${rep.commentCount}",
+                                text = "${rep.sourceName}: $countBadge",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -508,25 +613,98 @@ fun ScanDiagnosticsStrip(
                 }
             }
 
-            AnimatedVisibility(visible = showErrors && errorReports.isNotEmpty()) {
-                FlowRow(
+            AnimatedVisibility(visible = showErrors && (actualErrorReports.isNotEmpty() || noMatchReports.isNotEmpty())) {
+                val dnsOrBlockedCount = actualErrorReports.count { rep ->
+                    val err = rep.error.orEmpty().lowercase()
+                    err.contains("unable to resolve host") || err.contains("blocked/seized") || err.contains("unknownhost")
+                }
+                val visibleDetails = remember(actualErrorReports, noMatchReports) {
+                    actualErrorReports + noMatchReports
+                }
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    errorReports.forEach { rep ->
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        visibleDetails.forEach { rep ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isActualDomainFailure(rep.error)) {
+                                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                                }
+                            ) {
+                                Text(
+                                    text = "${rep.sourceName}: ${formatScanError(rep.error.orEmpty(), isTurkish)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (dnsOrBlockedCount >= 2) {
+                        Text(
+                            text = if (isTurkish) {
+                                "İpucu: DNS veya erişim engeli için aşağıdaki butonla bozuk alan adlarını onarın ya da cihazınızda Özel DNS (ör. dns.google) deneyin."
+                            } else {
+                                "Tip: Use the repair button below to auto-find working mirrors, or try Private DNS on your device."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                            modifier = Modifier.padding(horizontal = 2.dp)
+                        )
+                    }
+                    if (onRepairFailingDomains != null && actualErrorReports.isNotEmpty()) {
+                        FilledTonalButton(
+                            onClick = {
+                                onRepairFailingDomains(actualErrorReports.map { it.sourceName }.distinct())
+                            },
+                            enabled = !isRepairingDomains,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("scan_repair_domains_btn")
                         ) {
-                            Text(
-                                text = "${rep.sourceName}: ${rep.error.orEmpty().take(26)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                            if (isRepairingDomains) {
+                                CinemaWaveIndicator(compact = true)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (isTurkish) "Alternatif aynalar taranıyor…" else "Testing backup mirrors…",
+                                    maxLines = 2
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.Build,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isTurkish) {
+                                        "Siteleri Test Et ve Onar (${actualErrorReports.size})"
+                                    } else {
+                                        "Test & Fix Failing Sites (${actualErrorReports.size})"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 2,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
                     }
                 }
@@ -534,4 +712,66 @@ fun ScanDiagnosticsStrip(
         }
     }
 }
+
+private val UNKNOWN_HOST_REGEX = Regex("(?i)unable to resolve host\\s+\"?([^\":\\s]+)\"?")
+
+internal fun isActualDomainFailure(error: String?): Boolean {
+    val clean = error?.trim().orEmpty()
+    if (clean.isEmpty()) return false
+    val lower = clean.lowercase()
+    if (lower.contains("no matching title") ||
+        lower.contains("no matching threads") ||
+        lower.contains("0 comments") ||
+        lower.contains("no mal reviews") ||
+        lower.contains("no anilist reviews") ||
+        lower.contains("0 web comments") ||
+        lower.contains("0 trakt comments") ||
+        lower.contains("0 imdb reviews") ||
+        lower.contains("0 letterboxd reviews") ||
+        lower.contains("0 tmdb reviews") ||
+        lower.contains("0 beyazperde reviews") ||
+        lower.contains("0 rottentomatoes reviews") ||
+        lower.contains("0 metacritic reviews") ||
+        lower.contains("0 ekşi entries") ||
+        lower.contains("0 sinemalar reviews") ||
+        lower == "imdb id not found"
+    ) {
+        return false
+    }
+    return true
+}
+
+internal fun formatScanError(raw: String, isTurkish: Boolean): String {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return if (isTurkish) "Boş yanıt" else "Empty"
+    val lower = clean.lowercase()
+    return when {
+        lower.contains("cleartext") ->
+            if (isTurkish) "HTTP yönlendirmesi engellendi" else "Blocked HTTP redirect"
+        lower.contains("unable to resolve host") || lower.contains("unknownhost") -> {
+            val host = UNKNOWN_HOST_REGEX.find(clean)?.groupValues?.getOrNull(1)?.removePrefix("www.").orEmpty()
+            if (host.isNotBlank()) {
+                if (isTurkish) "DNS çözülemedi ($host)" else "DNS failed ($host)"
+            } else {
+                if (isTurkish) "DNS çözülemedi" else "DNS failed"
+            }
+        }
+        lower.contains("blocked/seized") ->
+            if (isTurkish) "Engelli / kapalı" else "Blocked / seized"
+        lower.contains("timeout") || lower.contains("timed out") ->
+            if (isTurkish) "Zaman aşımı" else "Timed out"
+        lower.startsWith("http 404") ->
+            if (isTurkish) "Bulunamadı (404)" else "Not found (404)"
+        lower.startsWith("http 403") ->
+            if (isTurkish) "Erişim engeli (403)" else "Forbidden (403)"
+        lower.startsWith("http 5") ->
+            if (isTurkish) "Sunucu hatası ($clean)" else "Server error ($clean)"
+        lower.contains("0 comments") ->
+            if (isTurkish) "Yorum yok" else "No comments"
+        lower.contains("no matching title") || lower.contains("no matching threads") ->
+            if (isTurkish) "Yapım bulunamadı" else "Title not found"
+        else -> clean.take(48)
+    }
+}
+
 

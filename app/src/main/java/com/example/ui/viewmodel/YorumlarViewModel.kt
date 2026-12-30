@@ -14,13 +14,19 @@ import com.example.data.local.UserPreferences
 import com.example.data.local.YorumlarDatabase
 import com.example.data.network.AiringTodayItem
 import com.example.data.network.CloudflareChallengeTask
+import com.example.data.network.CloudflareCookieStore
 import com.example.data.network.CommentScraperEngine
 import com.example.data.network.DiscoverCatalog
+import com.example.data.network.DiscoveredSiteCandidate
+import com.example.data.network.DiscoveryScope
+import com.example.data.network.DiscoveryUiState
 import com.example.data.network.DomainCheckSummary
 import com.example.data.network.DomainHealthChecker
 import com.example.data.network.EpisodeInfo
 import com.example.data.network.MetadataApiService
 import com.example.data.network.SeriesDetailData
+import com.example.data.network.SiteConfigRegistry
+import com.example.data.network.SiteRegistryUiState
 import com.example.data.network.SourceScanReport
 import com.example.i18n.AppLanguage
 import com.example.worker.CommentMonitorWorker
@@ -81,7 +87,10 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
     private lateinit var cloudSyncController: CloudSyncController
 
     init {
+        CloudflareCookieStore.init(application.applicationContext)
+        SiteConfigRegistry.init(application.applicationContext)
         mediaController = MediaDetailController(
+            appContext = application.applicationContext,
             scope = viewModelScope,
             mediaDao = mediaDao,
             commentDao = commentDao,
@@ -101,9 +110,11 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
         )
 
         aiController = AiDecisionController(
+            appContext = application.applicationContext,
             scope = viewModelScope,
             commentDao = commentDao,
             snapshotDao = snapshotDao,
+            metadataApi = metadataApi,
             sentimentAnalyzer = sentimentAnalyzer,
             preferences = preferences,
             allComments = allComments,
@@ -144,8 +155,14 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
 
         viewModelScope.launch {
             try {
+                mediaController.preloadCachedDiscover()
+                aiController.preloadCachedMoodRec()
                 val applyCommunityDefaultsOnce = prefsRepo.consumeCommunityTraktLbOnlyV2Needed()
                 sourceController.bootstrapTargets(applyCommunityDefaultsOnce = applyCommunityDefaultsOnce)
+                val lastRuleSync = SiteConfigRegistry.state.value.lastSyncedAt
+                if (lastRuleSync == 0L || System.currentTimeMillis() - lastRuleSync > 3 * 3600_000L) {
+                    sourceController.syncSiteConfigsFromGitHub(silent = true)
+                }
                 val noisyIds = commentDao.getAllOnce()
                     .filter {
                         CommentScraperEngine.isNoiseOrBoilerplateComment(it.content) ||
@@ -178,6 +195,8 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
     // Exposed StateFlows delegated to focused controllers
     val discoverCatalog: StateFlow<DiscoverCatalog> get() = mediaController.discoverCatalog
     val isLoadingDiscover: StateFlow<Boolean> get() = mediaController.isLoadingDiscover
+    val genreCatalogItems: StateFlow<List<MediaItemEntity>> get() = mediaController.genreCatalogItems
+    val isLoadingGenre: StateFlow<Boolean> get() = mediaController.isLoadingGenre
     val metadataSearchResults: StateFlow<List<MediaItemEntity>> get() = mediaController.metadataSearchResults
     val isSearchingMetadata: StateFlow<Boolean> get() = mediaController.isSearchingMetadata
     val selectedMediaEpisodes: StateFlow<List<EpisodeInfo>> get() = mediaController.selectedMediaEpisodes
@@ -205,10 +224,13 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
 
     val isCheckingDomains: StateFlow<Boolean> get() = sourceController.isCheckingDomains
     val domainSummary: StateFlow<DomainCheckSummary?> get() = sourceController.domainSummary
+    val discoveryState: StateFlow<DiscoveryUiState> get() = sourceController.discoveryState
+    val siteRegistryState: StateFlow<SiteRegistryUiState> get() = sourceController.siteRegistryState
     val cloudSyncState: StateFlow<CloudSyncUiState> get() = cloudSyncController.uiState
 
     // Discover & Media Detail actions
     fun refreshDiscover() = mediaController.refreshDiscover()
+    fun loadDiscoverGenre(genreKey: String, mediaScope: String) = mediaController.loadDiscoverGenre(genreKey, mediaScope)
     fun searchMetadata(query: String) = mediaController.searchMetadata(query)
     fun quickAddMediaByTitle(title: String) = mediaController.quickAddMediaByTitle(title)
     fun loadEpisodesForMedia(media: MediaItemEntity) = mediaController.loadEpisodesForMedia(media)
@@ -221,8 +243,12 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
     // Comment Sync, Translation & Cloudflare actions
     fun updateSearchQuery(query: String) = syncController.updateSearchQuery(query)
     fun updateEpisodeQuery(episode: String) = syncController.updateEpisodeQuery(episode)
-    fun scanComments(titleOverride: String? = null, episodeOverride: String? = null, imdbId: String? = null) =
-        syncController.scanComments(titleOverride, episodeOverride, imdbId)
+    fun scanComments(
+        titleOverride: String? = null,
+        episodeOverride: String? = null,
+        imdbId: String? = null,
+        mediaType: String? = null
+    ) = syncController.scanComments(titleOverride, episodeOverride, imdbId, mediaType)
     fun scrapeCustomLink(url: String, title: String, episode: String, saveAsSource: Boolean) =
         syncController.scrapeCustomLink(url, title, episode, saveAsSource)
     fun discoverRandomFeedComments(isAutoSeed: Boolean = false, markVisibleSeenIds: List<String> = emptyList()) =
@@ -235,6 +261,8 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
     fun openCloudflareTask(task: CloudflareChallengeTask) = syncController.openCloudflareTask(task)
     fun openCloudflareForTarget(target: ScrapingTargetEntity) = syncController.openCloudflareForTarget(target)
     fun startVerificationTasks(targets: List<ScrapingTargetEntity>) = syncController.startVerificationTasks(targets)
+    fun startVerificationTasksForPending(tasks: List<CloudflareChallengeTask>) =
+        syncController.startVerificationTasksForPending(tasks)
     fun skipCurrentVerificationTask() = syncController.skipCurrentVerificationTask()
     fun markCurrentVerificationTaskDone() = syncController.markCurrentVerificationTaskDone()
     fun onCloudflareChallengeCleared(task: CloudflareChallengeTask, renderedHtml: String?, finalUrl: String?) =
@@ -244,8 +272,21 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
     // AI Decision & Multi-Compare actions
     fun analyzePendingOrVisibleComments(commentsToAnalyze: List<AggregatedCommentEntity>) =
         aiController.analyzePendingOrVisibleComments(commentsToAnalyze)
-    fun recommendByMood(moodKey: String, moodPromptLabel: String) =
-        aiController.recommendByMood(moodKey, moodPromptLabel)
+    fun recommendByMood(
+        moodKey: String,
+        moodPromptLabel: String,
+        formatFilter: String = "ALL",
+        lengthFilter: String = "ANY",
+        excludeLibrary: Boolean = false,
+        customQuery: String = ""
+    ) = aiController.recommendByMood(
+        moodKey = moodKey,
+        moodPromptLabel = moodPromptLabel,
+        formatFilter = formatFilter,
+        lengthFilter = lengthFilter,
+        excludeLibrary = excludeLibrary,
+        customQuery = customQuery
+    )
     fun isInCompareQueue(media: MediaItemEntity): Boolean = aiController.isInCompareQueue(media)
     fun toggleCompareQueue(media: MediaItemEntity) = aiController.toggleCompareQueue(media)
     fun addToCompareQueue(media: MediaItemEntity) = aiController.addToCompareQueue(media)
@@ -257,6 +298,7 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
 
     // Source & Domain actions
     fun checkAllDomains() = sourceController.checkAllDomains()
+    fun repairFailingDomains(siteNames: List<String>) = sourceController.repairTargetsByNames(siteNames)
     fun toggleTargetEnabled(id: String, enabled: Boolean) = sourceController.toggleTargetEnabled(id, enabled)
     fun setAllTargetsEnabled(targetIds: List<String>, enabled: Boolean) =
         sourceController.setAllTargetsEnabled(targetIds, enabled)
@@ -264,6 +306,11 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
         sourceController.addCustomTarget(name, domain, searchPath, sourceGroup)
     fun updateTargetDomain(id: String, newDomain: String) = sourceController.updateTargetDomain(id, newDomain)
     fun deleteTarget(id: String) = sourceController.deleteTarget(id)
+    fun discoverNewSites(scope: DiscoveryScope, seedTitle: String) = sourceController.discoverNewSites(scope, seedTitle)
+    fun addDiscoveredSite(candidate: DiscoveredSiteCandidate) = sourceController.addDiscoveredSite(candidate)
+    fun dismissDiscoveredSite(domain: String) = sourceController.dismissDiscoveredSite(domain)
+    fun syncSiteConfigsFromGitHub() = sourceController.syncSiteConfigsFromGitHub(silent = false)
+    fun syncSiteConfigsFromFirestore() = cloudSyncController.syncSiteConfigsFromFirestore(targetDao, silent = false)
 
     // Library, Game Stats & Preferences actions
     fun toggleFavoriteComment(comment: AggregatedCommentEntity) {
@@ -353,6 +400,15 @@ class YorumlarViewModel(application: Application) : AndroidViewModel(application
 
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { prefsRepo.setThemeMode(mode) }
+    }
+
+    fun setHeaderTitleOnRight(onRight: Boolean) {
+        viewModelScope.launch { prefsRepo.setHeaderTitleOnRight(onRight) }
+    }
+
+    fun markHeaderCycleHintSeen() {
+        if (preferences.value.hasSeenHeaderCycleHint) return
+        viewModelScope.launch { prefsRepo.setHasSeenHeaderCycleHint(true) }
     }
 
     fun setNotificationsEnabled(enabled: Boolean) {

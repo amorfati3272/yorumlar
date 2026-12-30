@@ -30,9 +30,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.ui.graphics.Brush
 import com.example.data.local.AggregatedCommentEntity
 import com.example.data.network.SeasonInfo
 import com.example.i18n.LocalAppStrings
+import com.example.ui.components.CinemaWaveIndicator
+import com.example.ui.theme.SentimentNegative
+import com.example.ui.theme.SentimentNeutral
+import com.example.ui.theme.SentimentPositive
+import com.example.ui.viewmodel.AiAnalysisUiState
 
 @Composable
 internal fun SeriesTabPill(
@@ -274,3 +288,194 @@ internal fun extractSeriesTopics(
         }
     }.sortedByDescending { it.count }
 }
+
+@Composable
+internal fun SeriesCommunityConsensusCard(
+    comments: List<AggregatedCommentEntity>,
+    topics: List<ExtractedTopic>,
+    aiState: AiAnalysisUiState,
+    isTurkish: Boolean,
+    onAnalyzeClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (comments.isEmpty() && aiState !is AiAnalysisUiState.Loading && aiState !is AiAnalysisUiState.Error) return
+    val strings = LocalAppStrings.current
+    val posCount = remember(comments) { comments.count { it.sentimentLabel == "POSITIVE" } }
+    val neuCount = remember(comments) { comments.count { it.sentimentLabel == "NEUTRAL" } }
+    val negCount = remember(comments) { comments.count { it.sentimentLabel == "NEGATIVE" } }
+    val total = (posCount + neuCount + negCount).coerceAtLeast(1)
+    val posPct = ((posCount * 100f) / total).toInt()
+    val negPct = ((negCount * 100f) / total).toInt()
+
+    val quickVerdict = remember(comments.size, posPct, negPct, topics, isTurkish) {
+        val verdict = when {
+            posPct >= 60 -> if (isTurkish) "Topluluk genel olarak çok olumlu (%$posPct pozitif)" else "Crowd consensus is strongly positive ($posPct% positive)"
+            negPct >= 45 -> if (isTurkish) "Eleştirel yorumlar ağır basıyor (%$negPct negatif)" else "Mixed-to-critical reception ($negPct% negative)"
+            else -> if (isTurkish) "Dengeli / karışık izleyici tepkisi (%$posPct pozitif)" else "Balanced audience reception ($posPct% positive)"
+        }
+        val topTopicLabels = topics.take(3).joinToString(" ") { it.label }
+        if (topTopicLabels.isNotBlank()) "$verdict • $topTopicLabels" else verdict
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("series_consensus_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.2f),
+                            MaterialTheme.colorScheme.surfaceContainer
+                        )
+                    )
+                )
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Text(
+                        text = strings.aiConsensusTitle,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    Text(
+                        text = "${posCount}+ • ${neuCount}~ • ${negCount}-",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            if (comments.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(7.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                ) {
+                    if (posCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .weight(posCount.toFloat() / total)
+                                .fillMaxHeight()
+                                .background(SentimentPositive)
+                        )
+                    }
+                    if (neuCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .weight(neuCount.toFloat() / total)
+                                .fillMaxHeight()
+                                .background(SentimentNeutral)
+                        )
+                    }
+                    if (negCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .weight(negCount.toFloat() / total)
+                                .fillMaxHeight()
+                                .background(SentimentNegative)
+                        )
+                    }
+                }
+
+                Text(
+                    text = quickVerdict,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            when (aiState) {
+                is AiAnalysisUiState.Loading -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CinemaWaveIndicator(compact = true)
+                        Text(
+                            text = strings.analyzingSentiment,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                }
+                is AiAnalysisUiState.Success -> {
+                    if (aiState.summary.isNotBlank()) {
+                        Text(
+                            text = aiState.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                is AiAnalysisUiState.Error -> {
+                    Text(
+                        text = "${strings.aiErrorPrefix}${aiState.message}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                else -> {}
+            }
+
+            if (comments.isNotEmpty() && aiState !is AiAnalysisUiState.Loading && aiState !is AiAnalysisUiState.Success) {
+                FilledTonalButton(
+                    onClick = onAnalyzeClick,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("series_consensus_tldr_btn")
+                ) {
+                    Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isTurkish) "AI Özeti (TL;DR) Oluştur" else "Generate AI TL;DR",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                }
+            }
+        }
+    }
+}
+

@@ -60,6 +60,71 @@ internal class DiscoverCatalogFetcher(
         }
     }
 
+    suspend fun fetchGenreCatalog(
+        genreKey: String,
+        mediaScope: String,
+        preferTurkish: Boolean
+    ): List<MediaItemEntity> = withContext(Dispatchers.IO) {
+        val cleanGenre = genreKey.trim()
+        if (cleanGenre.isBlank() || cleanGenre.equals("ALL", ignoreCase = true)) {
+            return@withContext emptyList()
+        }
+        val includeMovies = mediaScope != "TV"
+        val includeSeries = mediaScope != "MOVIE"
+        coroutineScope {
+            val movieDef = if (includeMovies) {
+                async { fetchCinemetaCatalog("movie", "top", genre = cleanGenre) }
+            } else null
+            val seriesDef = if (includeSeries) {
+                async { fetchCinemetaCatalog("series", "top", genre = cleanGenre) }
+            } else null
+            val tmdbGenreId = mapGenreKeyToTmdbId(cleanGenre)
+            val tmdbDef = if (tmdbGenreId != null && activeTmdbKey() != null && includeMovies) {
+                async { fetchTmdbGenreMovies(tmdbGenreId, preferTurkish) }
+            } else null
+
+            val movies = movieDef?.await().orEmpty()
+            val series = seriesDef?.await().orEmpty()
+            val tmdbMovies = tmdbDef?.await().orEmpty()
+
+            val interleaved = buildList {
+                val maxLen = maxOf(series.size, movies.size)
+                for (i in 0 until maxLen) {
+                    series.getOrNull(i)?.let(::add)
+                    movies.getOrNull(i)?.let(::add)
+                }
+                addAll(tmdbMovies)
+            }
+            val dedup = LinkedHashMap<String, MediaItemEntity>()
+            interleaved.forEach { item ->
+                val key = item.imdbId?.lowercase()?.takeIf { it.isNotBlank() }
+                    ?: "${item.title.trim().lowercase()}_${item.mediaType.lowercase()}"
+                if (key !in dedup) {
+                    dedup[key] = item
+                }
+            }
+            dedup.values.take(36)
+        }
+    }
+
+    private fun mapGenreKeyToTmdbId(genreKey: String): String? = when (genreKey) {
+        "Drama" -> "18"
+        "Action" -> "28"
+        "Sci-Fi" -> "878"
+        "Thriller" -> "53"
+        "Crime" -> "80"
+        "Comedy" -> "35"
+        "Horror" -> "27"
+        "Romance" -> "10749"
+        "Fantasy" -> "14"
+        "Mystery" -> "9648"
+        "Animation" -> "16"
+        "Adventure" -> "12"
+        "Documentary" -> "99"
+        "History" -> "36"
+        else -> null
+    }
+
     private fun fetchCatalogItemsForOption(catalogId: String, preferTurkish: Boolean): List<MediaItemEntity> {
         return when (catalogId) {
             DiscoverCatalogRegistry.TRAKT_TRENDING_SHOWS ->

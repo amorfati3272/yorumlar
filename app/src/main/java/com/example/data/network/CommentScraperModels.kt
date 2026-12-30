@@ -22,7 +22,8 @@ data class SourceScanReport(
     val commentCount: Int,
     val needsCloudflare: Boolean = false,
     val error: String? = null,
-    val resolvedDomain: String? = null
+    val resolvedDomain: String? = null,
+    val newCommentCount: Int = commentCount
 )
 
 data class LocalizedTitlePair(
@@ -37,7 +38,8 @@ data class ScrapeBatchResult(
     val reports: List<SourceScanReport>,
     val errors: List<String>,
     val turkishTitle: String = "",
-    val originalTitle: String = ""
+    val originalTitle: String = "",
+    val newCommentsCount: Int = comments.size
 )
 
 internal data class SingleTargetOutcome(
@@ -66,10 +68,45 @@ internal object ScraperUtils {
             .replace('â', 'a')
             .replace('û', 'u')
 
+    private val TWO_LEVEL_PUBLIC_SUFFIXES = setOf(
+        "com.tr", "net.tr", "org.tr", "gen.tr", "biz.tr", "info.tr", "web.tr", "tv.tr",
+        "co.uk", "org.uk", "me.uk", "net.uk",
+        "com.au", "net.au", "com.br", "co.jp", "co.kr"
+    )
+
     fun rootDomainOf(host: String): String {
-        val clean = host.lowercase().removePrefix("www.").removePrefix("m.").trim()
-        val parts = clean.split(".")
-        return if (parts.size >= 2) "${parts[parts.size - 2]}.${parts.last()}" else clean
+        val clean = host.lowercase()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore("/")
+            .substringBefore("?")
+            .removePrefix("www.")
+            .removePrefix("m.")
+            .trim()
+        val parts = clean.split(".").filter { it.isNotBlank() }
+        if (parts.size < 2) return clean
+        val lastTwo = "${parts[parts.size - 2]}.${parts.last()}"
+        return if (parts.size >= 3 && lastTwo in TWO_LEVEL_PUBLIC_SUFFIXES) {
+            "${parts[parts.size - 3]}.$lastTwo"
+        } else {
+            lastTwo
+        }
+    }
+
+    fun buildSearchUrl(cleanDomain: String, template: String, queryText: String): String {
+        val normalizedTemplate = if (template.startsWith("/")) template else "/$template"
+        val placeholderIdx = normalizedTemplate.indexOf("{query}")
+        if (placeholderIdx < 0) {
+            return "https://$cleanDomain$normalizedTemplate"
+        }
+        val queryStartIdx = normalizedTemplate.indexOf('?')
+        val inPath = queryStartIdx < 0 || placeholderIdx < queryStartIdx
+        val encoded = if (inPath) {
+            java.net.URLEncoder.encode(queryText, "UTF-8").replace("+", "%20")
+        } else {
+            java.net.URLEncoder.encode(queryText, "UTF-8")
+        }
+        return "https://$cleanDomain${normalizedTemplate.replace("{query}", encoded)}"
     }
 
     fun slugify(raw: String): String =
@@ -90,14 +127,17 @@ internal object ScraperUtils {
         "/iletisim", "/hakkimizda", "/gizlilik", "/kvkk", "/dmca"
     )
 
-    private val EPISODE_URL_REGEX = Regex("(?i)(s\\d{1,2}e\\d{1,2}|\\d{1,2}-sezon-\\d{1,2}-bolum|sezon-\\d{1,2}-bolum-\\d{1,2}|sezon-\\d{1,2}/bolum-\\d{1,2}|/bolum-\\d+)")
+    private val EPISODE_URL_REGEX = Regex("(?i)(s\\d{1,2}e\\d{1,2}|\\d{1,2}[.-]?sezon[/-]\\d{1,2}[.-]?bolum|\\d{1,2}-sezon-\\d{1,2}-bolum|sezon-\\d{1,2}-bolum-\\d{1,2}|sezon-\\d{1,2}/bolum-\\d{1,2}|/bolum-\\d+)")
+    private val WATCH_SLUG_SUFFIX_REGEX = Regex("(-turkce-dublaj|-altyazili|-full-hd|-hd-izle|-full-izle|-izle)(-[0-9]+)?$")
+    private val EXTRACT_SEASON_EP_PATH_REGEX = Regex("(?i)(?:s(\\d{1,2})e(\\d{1,2})|(\\d{1,2})[.-]sezon[/-](\\d{1,2})[.-]bolum|sezon[/-](\\d{1,2})[/-]bolum[/-](\\d{1,2})|(\\d{1,2})x(\\d{1,2}))")
 
     fun findBestContentLink(
         doc: Document,
         targetId: String,
         allowedHost: String,
         titles: List<String>,
-        episodeLabel: String
+        episodeLabel: String,
+        preferredResultSelector: String = ""
     ): String? {
         val foldedVariants = titles
             .map { foldTurkish(it).trim() }
@@ -110,13 +150,46 @@ internal object ScraperUtils {
         if (titleTokenSets.isEmpty()) return null
 
         val allowedRoot = rootDomainOf(allowedHost)
-        val links = doc.select("a[href]")
+        val priorityElements = if (preferredResultSelector.isNotBlank()) {
+            runCatching { doc.select(preferredResultSelector).toHashSet() }.getOrDefault(hashSetOf())
+        } else {
+            emptySet()
+        }
+        val anchorCandidates = doc.select("a[href]").mapNotNull { el ->
+            val href = el.absUrl("href")
+            if (href.isBlank() || href.contains("#") || href.startsWith("javascript:", ignoreCase = true)) {
+                null
+            } else {
+                val imgText = el.select("img[alt], img[title]").joinToString(" ") { img ->
+                    "${img.attr("alt")} ${img.attr("title")}"
+                }
+                val ownTitle = "${el.text()} ${el.attr("title")} ${el.attr("aria-label")} ${el.attr("data-title")}".trim()
+                val nearbyTitle = if (ownTitle.isBlank() && imgText.isBlank()) {
+                    el.parent()?.selectFirst("h1, h2, h3, h4, .title, .name, .film-name, .dizi-name, .poster-title")?.text().orEmpty()
+                } else ""
+                Triple(href, "$ownTitle $imgText $nearbyTitle", el)
+            }
+        }
+        val dataAttrCandidates = doc.select("[data-href], [data-url]").mapNotNull { el ->
+            val raw = el.attr("data-href").ifBlank { el.attr("data-url") }.trim()
+            if (raw.isBlank() || raw.startsWith("#") || raw.startsWith("javascript:", ignoreCase = true)) return@mapNotNull null
+            val baseUri = runCatching { java.net.URI(doc.baseUri().ifBlank { "https://$allowedHost/" }) }.getOrNull()
+            val resolved = runCatching {
+                when {
+                    raw.startsWith("http://") || raw.startsWith("https://") -> raw
+                    baseUri != null -> baseUri.resolve(raw).toString()
+                    else -> "https://$allowedHost/${raw.trimStart('/')}"
+                }
+            }.getOrNull() ?: return@mapNotNull null
+            val text = "${el.text()} ${el.attr("title")} ${el.attr("data-title")} ${el.selectFirst("h1,h2,h3,h4,.title,.name")?.text().orEmpty()} ${el.selectFirst("img[alt]")?.attr("alt").orEmpty()}"
+            Triple(resolved, text, el)
+        }
+
+        val links = anchorCandidates + dataAttrCandidates
         var bestUrl: String? = null
         var bestScore = 0
 
-        for (el in links) {
-            val href = el.absUrl("href")
-            if (href.isBlank() || href.contains("#") || href.startsWith("javascript:", ignoreCase = true)) continue
+        for ((href, rawLabelText, el) in links) {
             val lowerHref = href.lowercase(Locale.US)
             if (NON_CONTENT_PATH_PARTS.any { lowerHref.contains(it) }) continue
 
@@ -129,7 +202,8 @@ internal object ScraperUtils {
             }
 
             val lastSegment = foldTurkish(path.substringAfterLast('/')).trim()
-            val anchorText = foldTurkish("${el.text()} ${el.attr("title")}").trim()
+            val normalizedSlug = lastSegment.replace(WATCH_SLUG_SUFFIX_REGEX, "").trim('-')
+            val anchorText = foldTurkish(rawLabelText).trim()
             val pathText = foldTurkish(path.replace('-', ' ').replace('_', ' ').replace('/', ' '))
             val combinedText = "$anchorText $pathText"
 
@@ -158,8 +232,8 @@ internal object ScraperUtils {
             var score = bestVariantScore
             if (matchedAllTokens) score += 3
 
-            // Strong preference for exact slug match (e.g. /dizi/dexter vs /dizi/dexter-new-blood)
-            if (variantSlugs.any { lastSegment == it }) {
+            // Strong preference for exact slug match (including "-izle" watch pages vs spinoffs)
+            if (variantSlugs.any { lastSegment == it || normalizedSlug == it }) {
                 score += 12
             } else if (variantSlugs.any { slug ->
                     lastSegment.startsWith("$slug-") || lastSegment.endsWith("-$slug")
@@ -189,6 +263,8 @@ internal object ScraperUtils {
                 score -= 6
             }
 
+            if (el in priorityElements) score += 5
+
             if (score > bestScore && score >= minRequired) {
                 bestScore = score
                 bestUrl = href
@@ -197,26 +273,78 @@ internal object ScraperUtils {
         return bestUrl
     }
 
-    fun findEpisodeLink(doc: Document, episodeLabel: String): String? {
+    fun findEpisodeLink(
+        doc: Document,
+        episodeLabel: String,
+        preferredEpisodeSelector: String = ""
+    ): String? {
         val (s, e) = parseSeasonEpisode(episodeLabel)
         if (s == null || e == null) return null
         val patterns = listOf(
             "s%02de%02d".format(s, e),
+            "s${s}e$e",
             "${s}x%02d".format(e),
+            "${s}x$e",
             "$s-sezon-$e-bolum",
+            "$s-sezon/$e-bolum",
+            "$s.sezon-$e.bolum",
             "sezon-$s-bolum-$e",
             "sezon-$s/bolum-$e",
             "$s.sezon $e.bolum",
-            "$s. sezon $e. bolum"
+            "$s. sezon $e. bolum",
+            "$s-sezon-${e}-bolum"
         )
-        for (el in doc.select("a[href]")) {
-            val combined = foldTurkish("${el.absUrl("href")} ${el.text()} ${el.attr("title")}")
-            if (patterns.any { combined.contains(it) }) {
+        if (preferredEpisodeSelector.isNotBlank()) {
+            val scoped = runCatching { doc.select(preferredEpisodeSelector) }.getOrNull().orEmpty()
+            for (el in scoped) {
                 val abs = el.absUrl("href")
-                if (abs.isNotBlank()) return abs
+                if (abs.isBlank()) continue
+                val combined = foldTurkish("$abs ${el.text()} ${el.attr("title")}")
+                if (patterns.any { combined.contains(it) }) {
+                    return abs
+                }
+            }
+        }
+        for (el in doc.select("a[href]")) {
+            val abs = el.absUrl("href")
+            if (abs.isBlank()) continue
+            val combined = foldTurkish("$abs ${el.text()} ${el.attr("title")}")
+            if (patterns.any { combined.contains(it) }) {
+                return abs
             }
         }
         return null
+    }
+
+    fun findEpisodeCandidates(doc: Document, pageUrl: String, maxCount: Int = 2): List<Pair<String, String>> {
+        val cleanPageUrl = pageUrl.substringBefore("#").trimEnd('/')
+        val pageHost = runCatching { rootDomainOf(java.net.URI(pageUrl).host.orEmpty()) }.getOrDefault("")
+        val found = linkedMapOf<String, String>()
+        for (el in doc.select("a[href]")) {
+            val abs = el.absUrl("href").substringBefore("#").trim()
+            if (abs.isBlank() || abs.trimEnd('/') == cleanPageUrl || abs.startsWith("javascript:", true)) continue
+            val linkHost = runCatching { rootDomainOf(java.net.URI(abs).host.orEmpty()) }.getOrDefault("")
+            if (pageHost.isNotBlank() && linkHost.isNotBlank() && linkHost != pageHost) continue
+
+            val combined = foldTurkish("$abs ${el.text()} ${el.attr("title")}")
+            val m = EXTRACT_SEASON_EP_PATH_REGEX.find(combined) ?: continue
+            val seasonStr = m.groupValues[1].ifBlank { m.groupValues[3] }.ifBlank { m.groupValues[5] }.ifBlank { m.groupValues[7] }
+            val epStr = m.groupValues[2].ifBlank { m.groupValues[4] }.ifBlank { m.groupValues[6] }.ifBlank { m.groupValues[8] }
+            val s = seasonStr.toIntOrNull() ?: continue
+            val e = epStr.toIntOrNull() ?: continue
+            val label = "S%02dE%02d".format(s, e)
+            found.putIfAbsent(abs, label)
+            if (found.size >= 24) break
+        }
+        if (found.isEmpty()) return emptyList()
+        val entries = found.entries.map { it.key to it.value }
+        val s1e1 = entries.firstOrNull { it.second == "S01E01" }
+        val sorted = if (s1e1 != null) {
+            listOf(s1e1) + entries.filterNot { it.first == s1e1.first }
+        } else {
+            entries
+        }
+        return sorted.take(maxCount)
     }
 
     fun urlMatchesEpisode(text: String, episodeLabel: String): Boolean {
@@ -224,9 +352,15 @@ internal object ScraperUtils {
         if (s == null || e == null) return false
         val lower = foldTurkish(text)
         return lower.contains("s%02de%02d".format(s, e)) ||
+            lower.contains("s${s}e$e") ||
+            lower.contains("${s}x%02d".format(e)) ||
             lower.contains("$s-sezon-$e-bolum") ||
+            lower.contains("$s-sezon/$e-bolum") ||
+            lower.contains("$s.sezon-$e.bolum") ||
             lower.contains("sezon-$s-bolum-$e") ||
-            lower.contains("sezon-$s/bolum-$e")
+            lower.contains("sezon-$s/bolum-$e") ||
+            lower.contains("$s.sezon $e.bolum") ||
+            lower.contains("$s. sezon $e. bolum")
     }
 
     fun parseSeasonEpisode(label: String): Pair<Int?, Int?> {
@@ -344,5 +478,18 @@ internal object ScraperUtils {
         val raw = "$domain|$url|$author|${content.take(80)}"
         val bytes = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray())
         return bytes.take(12).joinToString("") { "%02x".format(it) }
+    }
+
+    fun normalizeUrlKey(url: String): String =
+        url.substringBefore("#").trimEnd('/').lowercase()
+
+    fun commentFingerprint(comment: AggregatedCommentEntity): String {
+        val normalizedSource = comment.sourceName.trim().lowercase()
+        val normalizedBody = foldTurkish(comment.content)
+            .replace(Regex("[^a-z0-9 ]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(120)
+        return "$normalizedSource|$normalizedBody"
     }
 }

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Movie
@@ -51,18 +53,23 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,7 +84,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import coil.compose.AsyncImage
 import com.example.data.local.AggregatedCommentEntity
 import com.example.data.local.MediaItemEntity
@@ -90,6 +99,13 @@ import androidx.compose.ui.text.style.TextAlign
 import com.example.ui.components.CinemaEmptyStateCard
 import com.example.ui.components.CinemaProfileStatsView
 import com.example.ui.components.CommentCard
+import com.example.ui.components.EditorialCycleTitle
+import com.example.ui.components.EditorialIconActionButton
+import com.example.ui.components.EditorialPullToRefreshBox
+import com.example.ui.components.EditorialSegmentItem
+import com.example.ui.components.EditorialSegmentedBar
+import com.example.ui.components.EditorialStickyHeaderBar
+import com.example.ui.components.EditorialTabBackdrop
 import com.example.ui.components.MediaAddActionMenu
 import com.example.ui.components.PosterAsyncImage
 import com.example.ui.theme.SentimentNegative
@@ -121,6 +137,9 @@ fun LibraryScreen(
     onOpenMediaByTitle: (String) -> Unit = {},
     onToggleFavorite: (AggregatedCommentEntity) -> Unit = {},
     onTranslateComment: (AggregatedCommentEntity) -> Unit = {},
+    headerTitleOnRight: Boolean = true,
+    onRefreshSavedComments: () -> Unit = onRefreshWeeklyDigest,
+    isSyncingSavedComments: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -128,9 +147,26 @@ fun LibraryScreen(
     var showSearchBar by rememberSaveable { mutableStateOf(false) }
     var selectedMedia by remember { mutableStateOf<MediaItemEntity?>(null) }
     var activeTab by rememberSaveable { mutableStateOf("MEDIA") }
+    var compareSelectMode by rememberSaveable { mutableStateOf(false) }
     val searchFocusRequester = remember { FocusRequester() }
     val isSearchVisible = showSearchBar || query.isNotBlank()
     val savedComments = remember(allComments) { allComments.filter { it.isFavorite } }
+    val mediaGridState = rememberLazyGridState()
+    val savedListState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val showStickyHeader by remember {
+        derivedStateOf {
+            when (activeTab) {
+                "MEDIA" -> mediaGridState.firstVisibleItemIndex > 0
+                "SAVED_COMMENTS" -> savedListState.firstVisibleItemIndex > 0
+                else -> false
+            }
+        }
+    }
+
+    BackHandler(enabled = compareSelectMode && activeTab == "MEDIA") {
+        compareSelectMode = false
+    }
 
     LaunchedEffect(showSearchBar, activeTab) {
         if (showSearchBar && activeTab == "MEDIA") {
@@ -139,210 +175,154 @@ fun LibraryScreen(
         }
     }
 
-    Box(
-        modifier = modifier.fillMaxSize(),
-        contentAlignment = Alignment.TopCenter
-    ) {
+    EditorialTabBackdrop(modifier = modifier) {
+        val isTr = strings.navDiscover == "Keşfet"
+        val (libModifier, libMain) = when (activeTab) {
+            "SAVED_COMMENTS" -> if (headerTitleOnRight) {
+                if (isTr) "Favori" to "Yorumlar" else "Favorite" to "Comments"
+            } else {
+                if (isTr) "Favoriler" to "Kütüphane" else "Favorites" to "Library"
+            }
+            "STATS" -> if (headerTitleOnRight) {
+                if (isTr) "İzleme" to "Özeti" else "Watch" to "Stats"
+            } else {
+                if (isTr) "Özet" to "Kütüphane" else "Stats" to "Library"
+            }
+            else -> if (headerTitleOnRight) {
+                if (isTr) "Kayıtlı" to "Yapımlar" else "Saved" to "Titles"
+            } else {
+                if (isTr) "Yapımlar" to "Kütüphane" else "Titles" to "Library"
+            }
+        }
+        val libCycleIndex = when (activeTab) {
+            "SAVED_COMMENTS" -> 1
+            "STATS" -> 2
+            else -> 0
+        }
+        val onCycleLibrarySection: () -> Unit = {
+            activeTab = when (activeTab) {
+                "MEDIA" -> "SAVED_COMMENTS"
+                "SAVED_COMMENTS" -> "STATS"
+                else -> "MEDIA"
+            }
+        }
+        val searchButton: @Composable () -> Unit = {
+            EditorialIconActionButton(
+                icon = if (isSearchVisible && activeTab == "MEDIA") Icons.Outlined.Clear else Icons.Outlined.Search,
+                contentDescription = if (isSearchVisible && activeTab == "MEDIA") strings.cancel else strings.searchMetadataHint,
+                isActive = isSearchVisible && activeTab == "MEDIA",
+                onClick = {
+                    if (activeTab != "MEDIA") {
+                        activeTab = "MEDIA"
+                        showSearchBar = true
+                    } else if (isSearchVisible) {
+                        query = ""
+                        onSearchMetadata("")
+                        showSearchBar = false
+                    } else {
+                        showSearchBar = true
+                    }
+                },
+                modifier = Modifier.testTag("library_search_toggle_btn")
+            )
+        }
+        val libraryRefreshing = when (activeTab) {
+            "SAVED_COMMENTS" -> isRefreshingDigest || isSyncingSavedComments
+            else -> isRefreshingDigest
+        }
+        val onLibraryPullRefresh: () -> Unit = {
+            when (activeTab) {
+                "SAVED_COMMENTS" -> onRefreshSavedComments()
+                else -> onRefreshWeeklyDigest()
+            }
+        }
+        EditorialPullToRefreshBox(
+            isRefreshing = libraryRefreshing,
+            onRefresh = onLibraryPullRefresh,
+            modifier = Modifier
+                .widthIn(max = 860.dp)
+                .fillMaxSize()
+        ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 840.dp)
                 .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp)
         ) {
+            // Editorial Masthead (right-aligned by default, configurable in Settings)
+            val titleBlock: @Composable (Modifier) -> Unit = { titleModifier ->
+                EditorialCycleTitle(
+                    modifierText = libModifier,
+                    mainTitle = libMain,
+                    alignRight = headerTitleOnRight,
+                    cycleCount = 3,
+                    activeCycleIndex = libCycleIndex,
+                    cycleKey = activeTab,
+                    switchContentDescription = if (isTr) "Bölüm değiştir" else "Switch section",
+                    onClick = onCycleLibrarySection,
+                    titleTestTag = "library_title_cycle_btn",
+                    modifier = titleModifier
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = strings.libraryTitle,
-                        style = MaterialTheme.typography.headlineMedium
-                    )
-                    Text(
-                        text = strings.metadataSourcesLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                IconButton(
-                    onClick = {
-                        if (activeTab != "MEDIA") {
-                            activeTab = "MEDIA"
-                            showSearchBar = true
-                        } else if (isSearchVisible) {
-                            query = ""
-                            onSearchMetadata("")
-                            showSearchBar = false
-                        } else {
-                            showSearchBar = true
-                        }
-                    },
-                    modifier = Modifier.testTag("library_search_toggle_btn")
-                ) {
-                    Icon(
-                        imageVector = if (isSearchVisible && activeTab == "MEDIA") Icons.Outlined.Clear else Icons.Outlined.Search,
-                        contentDescription = if (isSearchVisible && activeTab == "MEDIA") strings.cancel else strings.searchMetadataHint,
-                        tint = if (isSearchVisible && activeTab == "MEDIA") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                    )
+                if (headerTitleOnRight) {
+                    searchButton()
+                    titleBlock(Modifier.weight(1f).padding(start = 10.dp))
+                } else {
+                    titleBlock(Modifier.weight(1f).padding(end = 10.dp))
+                    searchButton()
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Library Tab Switcher: Dizi & Filmler / Kayıtlı Yorumlar
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    val isMediaTab = activeTab == "MEDIA"
-                    Surface(
-                        onClick = { activeTab = "MEDIA" },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isMediaTab) MaterialTheme.colorScheme.primary else Color.Transparent,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("library_tab_media")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 6.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Movie,
-                                contentDescription = null,
-                                tint = if (isMediaTab) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "${strings.libraryTabMedia} (${trackedMedia.size})",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (isMediaTab) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    val isSavedTab = activeTab == "SAVED_COMMENTS"
-                    Surface(
-                        onClick = { activeTab = "SAVED_COMMENTS" },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isSavedTab) MaterialTheme.colorScheme.primary else Color.Transparent,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("library_tab_saved_comments")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 6.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = if (isSavedTab) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                                contentDescription = null,
-                                tint = if (isSavedTab) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "${strings.libraryTabSavedComments} (${savedComments.size})",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (isSavedTab) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    val isStatsTab = activeTab == "STATS"
-                    Surface(
-                        onClick = { activeTab = "STATS" },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isStatsTab) MaterialTheme.colorScheme.primary else Color.Transparent,
-                        modifier = Modifier
-                            .weight(0.85f)
-                            .height(48.dp)
-                            .testTag("library_tab_stats")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 6.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.BarChart,
-                                contentDescription = null,
-                                tint = if (isStatsTab) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = strings.libraryTabStats,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (isStatsTab) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             if (activeTab == "STATS") {
                 CinemaProfileStatsView(
                     trackedMedia = trackedMedia,
                     allComments = allComments,
-                    preferences = preferences
+                    preferences = preferences,
+                    modifier = Modifier.fillMaxSize()
                 )
             } else if (activeTab == "SAVED_COMMENTS") {
-                if (savedComments.isEmpty()) {
-                    CinemaEmptyStateCard(
-                        icon = Icons.Outlined.BookmarkBorder,
-                        title = strings.savedCommentsEmptyTitle,
-                        subtitle = strings.savedCommentsEmptyDesc,
-                        modifier = Modifier.testTag("library_saved_comments_empty")
-                    )
-                } else {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = PaddingValues(bottom = 16.dp),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("library_saved_comments_list")
-                    ) {
-                        items(savedComments.distinctBy { it.id }, key = { it.id }) { comment ->
-                            CommentCard(
-                                comment = comment,
-                                hideMediaTitleInitially = false,
-                                isTranslating = comment.id in translatingCommentIds,
-                                onOpenMediaTitle = onOpenMediaByTitle,
-                                onToggleFavorite = onToggleFavorite,
-                                onTranslateComment = onTranslateComment
-                            )
+                    if (savedComments.isEmpty()) {
+                        LazyColumn(
+                            state = savedListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 16.dp)
+                        ) {
+                            item {
+                                CinemaEmptyStateCard(
+                                    icon = Icons.Outlined.BookmarkBorder,
+                                    title = strings.savedCommentsEmptyTitle,
+                                    subtitle = strings.savedCommentsEmptyDesc,
+                                    modifier = Modifier.testTag("library_saved_comments_empty")
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            state = savedListState,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding = PaddingValues(bottom = 16.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("library_saved_comments_list")
+                        ) {
+                            items(savedComments.distinctBy { it.id }, key = { it.id }) { comment ->
+                                CommentCard(
+                                    comment = comment,
+                                    hideMediaTitleInitially = false,
+                                    isTranslating = comment.id in translatingCommentIds,
+                                    onOpenMediaTitle = onOpenMediaByTitle,
+                                    onToggleFavorite = onToggleFavorite,
+                                    onTranslateComment = onTranslateComment
+                                )
+                            }
                         }
                     }
-                }
             } else {
 
             AnimatedVisibility(
@@ -432,14 +412,81 @@ fun LibraryScreen(
                 Spacer(modifier = Modifier.height(12.dp))
             }
 
+            AnimatedVisibility(
+                visible = compareSelectMode && trackedMedia.isNotEmpty(),
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .testTag("library_compare_select_bar")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CompareArrows,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (isTr) {
+                                    "Karşılaştırma Seçimi ($compareQueueCount/5)"
+                                } else {
+                                    "Compare Selection ($compareQueueCount/5)"
+                                },
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TextButton(
+                            onClick = { compareSelectMode = false },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("library_compare_select_done_btn")
+                        ) {
+                            Text(
+                                text = if (isTr) "Bitti" else "Done",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
             if (trackedMedia.isEmpty()) {
-                CinemaEmptyStateCard(
-                    icon = Icons.Outlined.Movie,
-                    title = strings.libraryTitle,
-                    subtitle = strings.librarySubtitle
-                )
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    item {
+                        CinemaEmptyStateCard(
+                            icon = Icons.Outlined.Movie,
+                            title = strings.libraryTitle,
+                            subtitle = strings.librarySubtitle
+                        )
+                    }
+                }
             } else {
                 LazyVerticalGrid(
+                    state = mediaGridState,
                     columns = GridCells.Adaptive(minSize = 112.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -458,11 +505,25 @@ fun LibraryScreen(
                         )
                     }
                     items(trackedMedia.distinctBy { it.id }, key = { it.id }) { item ->
+                        val isInCompare = item.id in compareQueueIds
                         PosterMediaCard(
                             item = item,
-                            isInCompare = item.id in compareQueueIds,
+                            isInCompare = isInCompare,
                             compareQueueCount = compareQueueCount,
-                            onClick = { onOpenMedia(item) },
+                            isMultiSelectMode = compareSelectMode,
+                            onClick = {
+                                if (compareSelectMode) {
+                                    onToggleCompare(item)
+                                } else {
+                                    onOpenMedia(item)
+                                }
+                            },
+                            onLongClick = {
+                                compareSelectMode = true
+                                if (!isInCompare) {
+                                    onToggleCompare(item)
+                                }
+                            },
                             onToggleCompare = { onToggleCompare(item) },
                             onDelete = { onRemoveMedia(item.id) }
                         )
@@ -470,6 +531,43 @@ fun LibraryScreen(
                 }
             }
             }
+        }
+        AnimatedVisibility(
+            visible = showStickyHeader,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            EditorialStickyHeaderBar(
+                modifierText = libModifier,
+                mainTitle = libMain,
+                alignRight = headerTitleOnRight,
+                cycleKey = activeTab,
+                onTitleClick = onCycleLibrarySection,
+                switchContentDescription = if (isTr) "Bölüm değiştir" else "Switch section",
+                titleTestTag = "library_sticky_title_btn",
+                actions = {
+                    EditorialIconActionButton(
+                        icon = if (isSearchVisible && activeTab == "MEDIA") Icons.Outlined.Clear else Icons.Outlined.Search,
+                        contentDescription = if (isSearchVisible && activeTab == "MEDIA") strings.cancel else strings.searchMetadataHint,
+                        isActive = isSearchVisible && activeTab == "MEDIA",
+                        onClick = {
+                            if (activeTab != "MEDIA") {
+                                activeTab = "MEDIA"
+                                showSearchBar = true
+                            } else if (isSearchVisible) {
+                                query = ""
+                                onSearchMetadata("")
+                                showSearchBar = false
+                            } else {
+                                showSearchBar = true
+                                coroutineScope.launch { mediaGridState.animateScrollToItem(0) }
+                            }
+                        }
+                    )
+                }
+            )
+        }
         }
     }
 

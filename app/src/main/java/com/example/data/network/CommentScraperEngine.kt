@@ -11,10 +11,12 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.FormBody
 import okhttp3.Request
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.net.URLEncoder
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -23,8 +25,16 @@ class CommentScraperEngine {
     private val imdbIdCache = ConcurrentHashMap<String, String>()
     private val localizedTitleCache = ConcurrentHashMap<String, LocalizedTitlePair>()
     private val htmlParser = CommentHtmlParser(client)
-    private val communityScrapers = CommunityCommentScrapers(client, ::fetchHtml, htmlParser)
-    private val portalScrapers = PortalCommentScrapers(client, ::fetchHtml, htmlParser)
+    private val communityScrapers = CommunityCommentScrapers(
+        client = client,
+        fetchHtml = { url -> fetchHtml(url, allowWebViewFallback = true) },
+        htmlParser = htmlParser
+    )
+    private val portalScrapers = PortalCommentScrapers(
+        client = client,
+        fetchHtml = { url -> fetchHtml(url, allowWebViewFallback = true) },
+        htmlParser = htmlParser
+    )
 
     suspend fun scanTargetsForMedia(
         title: String,
@@ -33,9 +43,12 @@ class CommentScraperEngine {
         traktClientId: String = "",
         tmdbApiKey: String = "",
         imdbId: String? = null,
+        mediaType: String? = null,
+        existingCommentIds: Set<String> = emptySet(),
+        existingCommentFingerprints: Set<String> = emptySet(),
         onSourceCompleted: ((completed: Int, total: Int, foundSoFar: Int) -> Unit)? = null
     ): ScrapeBatchResult = withContext(Dispatchers.IO) {
-        val enabledTargets = targets.filter { it.isEnabled }
+        val enabledTargets = targets.filter { it.isEnabled && isTargetCompatibleWithMediaType(it, mediaType) }
         if (enabledTargets.isEmpty()) {
             return@withContext ScrapeBatchResult(emptyList(), emptyList(), 0, emptyList(), emptyList())
         }
@@ -66,8 +79,11 @@ class CommentScraperEngine {
         )
         val orderedTargets = enabledTargets.sortedByDescending { if (it.id in fastAdapterIds) 1 else 0 }
         val concurrencyGate = Semaphore(permits = 10)
+        val unverifiedCfWebViewBudget = AtomicInteger(5)
+        val jsRenderWebViewBudget = AtomicInteger(8)
         val completedCount = AtomicInteger(0)
         val foundCount = AtomicInteger(0)
+        val liveSeenKeys = Collections.synchronizedSet(HashSet<String>())
         val totalTargets = orderedTargets.size
         onSourceCompleted?.invoke(0, totalTargets, 0)
 
@@ -75,7 +91,18 @@ class CommentScraperEngine {
             val jobs = orderedTargets.map { target ->
                 async {
                     concurrencyGate.withPermit {
-                        val timeoutMs = if (target.id in fastAdapterIds) 15_000L else 12_000L
+                        val isCfMarked = target.protectionType.equals("CLOUDFLARE", ignoreCase = true) ||
+                            target.status.equals("CLOUDFLARE", ignoreCase = true)
+                        val hasVerifiedCookie = target.hasValidCfCookie ||
+                            CloudflareCookieStore.hasClearanceCookie(target.activeDomain)
+                        val allowWebViewFallback = !isCfMarked ||
+                            hasVerifiedCookie ||
+                            unverifiedCfWebViewBudget.getAndDecrement() > 0
+                        val timeoutMs = when {
+                            target.id in fastAdapterIds -> 16_000L
+                            allowWebViewFallback && isCfMarked -> 22_000L
+                            else -> 18_000L
+                        }
                         val outcome = withTimeoutOrNull(timeoutMs) {
                             scrapeSingleTarget(
                                 target = target,
@@ -84,17 +111,26 @@ class CommentScraperEngine {
                                 episodeLabel = episodeLabel,
                                 traktClientId = traktClientId,
                                 tmdbApiKey = tmdbApiKey,
-                                imdbId = resolvedImdbId
+                                imdbId = resolvedImdbId,
+                                allowWebViewFallback = allowWebViewFallback,
+                                jsRenderBudget = jsRenderWebViewBudget
                             )
                         } ?: SingleTargetOutcome(error = "Timeout")
+                        val newFromTarget = outcome.comments.count { comment ->
+                            val fp = commentFingerprint(comment)
+                            comment.id !in existingCommentIds &&
+                                fp !in existingCommentFingerprints &&
+                                liveSeenKeys.add("id:${comment.id}") &&
+                                liveSeenKeys.add("fp:$fp")
+                        }
                         val doneNow = completedCount.incrementAndGet()
-                        val foundNow = foundCount.addAndGet(outcome.comments.size)
+                        val foundNow = foundCount.addAndGet(newFromTarget)
                         onSourceCompleted?.invoke(doneNow, totalTargets, foundNow)
-                        target to outcome
+                        Triple(target, outcome, newFromTarget)
                     }
                 }
             }
-            jobs.awaitAll().forEach { (target, outcome) ->
+            jobs.awaitAll().forEach { (target, outcome, newFromTarget) ->
                 allComments.addAll(outcome.comments)
                 outcome.cfTask?.let { cfTasks.add(it) }
                 outcome.error?.let { errors.add("${target.name}: $it") }
@@ -106,20 +142,28 @@ class CommentScraperEngine {
                         commentCount = outcome.comments.size,
                         needsCloudflare = outcome.cfTask != null,
                         error = outcome.error,
-                        resolvedDomain = outcome.resolvedDomain
+                        resolvedDomain = outcome.resolvedDomain ?: outcome.cfTask?.domain,
+                        newCommentCount = newFromTarget
                     )
                 )
             }
         }
 
+        val uniqueComments = ScraperUtils.deduplicateComments(allComments)
+        val newCommentsCount = uniqueComments.count { comment ->
+            comment.id !in existingCommentIds &&
+                commentFingerprint(comment) !in existingCommentFingerprints
+        }
+
         ScrapeBatchResult(
-            comments = ScraperUtils.deduplicateComments(allComments),
+            comments = uniqueComments,
             cloudflareTasks = cfTasks,
             sourcesScanned = enabledTargets.size,
             reports = reports,
             errors = errors,
             turkishTitle = localized.turkishTitle,
-            originalTitle = localized.originalTitle
+            originalTitle = localized.originalTitle,
+            newCommentsCount = newCommentsCount
         )
     }
 
@@ -134,7 +178,7 @@ class CommentScraperEngine {
         val host = runCatching { java.net.URI(normalizedUrl).host ?: "custom" }.getOrDefault("custom")
         val label = sourceName.ifBlank { host }
 
-        when (val fetch = fetchHtml(normalizedUrl)) {
+        when (val fetch = fetchHtml(normalizedUrl, allowWebViewFallback = true)) {
             is FetchOutcome.CloudflareRequired -> {
                 ScrapeBatchResult(
                     comments = emptyList(),
@@ -153,14 +197,19 @@ class CommentScraperEngine {
                 )
             }
             is FetchOutcome.Success -> {
-                val parsed = htmlParser.parseCommentsFromHtml(
-                    doc = fetch.document,
-                    pageUrl = fetch.finalUrl,
+                val customRule = SiteConfigRegistry.getRule("", host, label)
+                val parsed = extractCommentsFromContentPage(
+                    initialDoc = fetch.document,
+                    initialUrl = fetch.finalUrl,
                     mediaTitle = mediaTitle.ifBlank { fetch.document.title().take(60) },
                     episodeLabel = episodeLabel.ifBlank { "Genel" },
                     sourceName = label,
                     sourceDomain = host,
-                    sourceGroup = sourceGroup
+                    sourceGroup = sourceGroup,
+                    siteId = customRule?.siteId.orEmpty(),
+                    rule = customRule,
+                    allowCfWebView = true,
+                    allowJsRenderWebView = true
                 )
                 ScrapeBatchResult(
                     comments = parsed,
@@ -207,12 +256,12 @@ class CommentScraperEngine {
     private fun isTurkishSite(target: ScrapingTargetEntity): Boolean {
         val trIds = setOf(
             "yabancidizi", "hdfilmcehennemi", "dizibox", "dizilla", "filmmodu",
-            "sinefy", "dizipal", "diziwatch", "dizigom", "fullhdfilmizlesene",
+            "sinefy", "dizipal", "dizigom", "fullhdfilmizlesene",
             "webteizle", "jetfilmizle", "sezonlukdizi", "dizipub", "yabancidizibox",
-            "dizimore", "filmkovasi", "hdfilmizle", "turkanimetv",
-            "diziyou", "roketdizi", "dizigong", "dizifun", "dizikorea",
-            "asyafanatikleri", "hdfilmgecesi", "sinemaizle", "filmizlesene", "bicaps",
-            "720pizle", "sinewix", "setfilmizle", "selcukflix", "dizimag",
+            "dizimore", "hdfilmizle", "turkanimetv",
+            "diziyou", "roketdizi", "dizifun", "dizikorea",
+            "asyafanatikleri", "hdfilmgecesi", "bicaps",
+            "720pizle", "setfilmizle", "selcukflix", "dizimag", "filmmakinesi",
             "beyazperde", "sinemalar", "sinematurk", "eksisozluk", "boxofficeturkiye",
             "filmloverss", "kayiprihtim", "22dakika", "raninitv", "altyazi", "episodedergi"
         )
@@ -224,7 +273,7 @@ class CommentScraperEngine {
         runCatching { android.util.Log.d("CommentScraper", message) }
     }
 
-    private fun collectCommentsWithPagination(
+    private suspend fun collectCommentsWithPagination(
         initialDoc: org.jsoup.nodes.Document,
         initialUrl: String,
         mediaTitle: String,
@@ -232,7 +281,10 @@ class CommentScraperEngine {
         sourceName: String,
         sourceDomain: String,
         sourceGroup: String,
-        maxAdditionalPages: Int = 3
+        siteId: String = "",
+        rule: SiteConfigSpec? = null,
+        maxAdditionalPages: Int = 3,
+        allowWebViewFallback: Boolean = true
     ): List<AggregatedCommentEntity> {
         val all = mutableListOf<AggregatedCommentEntity>()
         val firstPage = htmlParser.parseCommentsFromHtml(
@@ -242,7 +294,9 @@ class CommentScraperEngine {
             episodeLabel = episodeLabel,
             sourceName = sourceName,
             sourceDomain = sourceDomain,
-            sourceGroup = sourceGroup
+            sourceGroup = sourceGroup,
+            siteId = siteId,
+            ruleOverride = rule
         )
         all.addAll(firstPage)
         if (firstPage.isEmpty() || maxAdditionalPages <= 0) {
@@ -253,10 +307,14 @@ class CommentScraperEngine {
         var currentDoc = initialDoc
         var currentUrl = initialUrl
         repeat(maxAdditionalPages) {
-            val nextUrl = CommentHtmlParser.findNextCommentsPageUrl(currentDoc, currentUrl, sourceDomain)
-                ?: return@repeat
+            val nextUrl = CommentHtmlParser.findNextCommentsPageUrl(
+                doc = currentDoc,
+                currentUrl = currentUrl,
+                allowedHost = sourceDomain,
+                nextPageSelectorOverride = rule?.nextPageSelector.orEmpty()
+            ) ?: return@repeat
             if (!visitedUrls.add(nextUrl.substringBefore("#"))) return@repeat
-            when (val nextFetch = fetchHtml(nextUrl)) {
+            when (val nextFetch = fetchHtml(nextUrl, allowWebViewFallback = allowWebViewFallback)) {
                 is FetchOutcome.Success -> {
                     val pageComments = htmlParser.parseCommentsFromHtml(
                         doc = nextFetch.document,
@@ -265,7 +323,9 @@ class CommentScraperEngine {
                         episodeLabel = episodeLabel,
                         sourceName = sourceName,
                         sourceDomain = sourceDomain,
-                        sourceGroup = sourceGroup
+                        sourceGroup = sourceGroup,
+                        siteId = siteId,
+                        ruleOverride = rule
                     )
                     if (pageComments.isEmpty()) return ScraperUtils.deduplicateComments(all)
                     all.addAll(pageComments)
@@ -278,14 +338,959 @@ class CommentScraperEngine {
         return ScraperUtils.deduplicateComments(all)
     }
 
-    private fun scrapeSingleTarget(
+    private fun fetchDisqusCommentsForDoc(
+        doc: org.jsoup.nodes.Document,
+        pageUrl: String,
+        mediaTitle: String,
+        episodeLabel: String,
+        sourceName: String,
+        sourceDomain: String,
+        sourceGroup: String
+    ): List<AggregatedCommentEntity> {
+        val cfg = CommentHtmlParser.extractDisqusConfig(doc) ?: return emptyList()
+        val targetThreadUrl = cfg.threadUrl?.takeIf { it.startsWith("http") } ?: pageUrl
+        val embedUrl = buildString {
+            append("https://disqus.com/embed/comments/?base=default")
+            append("&f=").append(URLEncoder.encode(cfg.shortname, "UTF-8"))
+            append("&t_u=").append(URLEncoder.encode(targetThreadUrl, "UTF-8"))
+            if (!cfg.identifier.isNullOrBlank()) {
+                append("&t_i=").append(URLEncoder.encode(cfg.identifier, "UTF-8"))
+            }
+        }
+        return runCatching {
+            val req = Request.Builder()
+                .url(embedUrl)
+                .header("Referer", pageUrl)
+                .header("User-Agent", CloudflareCookieStore.currentUserAgent)
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use emptyList()
+                val body = res.body?.string().orEmpty()
+                if (body.isBlank()) return@use emptyList()
+                CommentHtmlParser.parseDisqusEmbedThreadData(
+                    disqusHtml = body,
+                    pageUrl = pageUrl,
+                    mediaTitle = mediaTitle,
+                    episodeLabel = episodeLabel,
+                    sourceName = sourceName,
+                    sourceDomain = sourceDomain,
+                    sourceGroup = sourceGroup
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private suspend fun fetchRuleAjaxComments(
+        initialDoc: org.jsoup.nodes.Document,
+        initialUrl: String,
+        mediaTitle: String,
+        episodeLabel: String,
+        sourceName: String,
+        sourceDomain: String,
+        sourceGroup: String,
+        siteId: String,
+        rule: SiteConfigSpec,
+        allowCfWebView: Boolean
+    ): List<AggregatedCommentEntity> {
+        val template = rule.ajaxUrlTemplate.trim()
+        if (template.isBlank()) return emptyList()
+
+        val htmlStr = initialDoc.outerHtml()
+        val postIdFromRegex = if (rule.ajaxPostIdRegex.isNotBlank()) {
+            runCatching {
+                val match = Regex(rule.ajaxPostIdRegex).find(htmlStr)
+                match?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() } ?: match?.value
+            }.getOrNull()
+        } else null
+        val postId = postIdFromRegex ?: CommentHtmlParser.extractWordPressPostId(initialDoc)?.toString()
+        if (template.contains("{postId}") && postId.isNullOrBlank()) return emptyList()
+
+        val resolvedUrl = template
+            .replace("{domain}", sourceDomain)
+            .replace("{postId}", postId.orEmpty())
+            .replace("{url}", URLEncoder.encode(initialUrl, "UTF-8"))
+            .let { raw ->
+                if (raw.startsWith("http://") || raw.startsWith("https://")) raw
+                else runCatching { java.net.URI(initialUrl).resolve(raw).toString() }.getOrDefault("https://$sourceDomain/${raw.trimStart('/')}")
+            }
+
+        val docResult: org.jsoup.nodes.Document? = if (rule.fetchMode == SiteFetchModes.AJAX_POST) {
+            runCatching {
+                val form = FormBody.Builder().apply {
+                    if (!postId.isNullOrBlank()) {
+                        add("post_id", postId)
+                        add("id", postId)
+                    }
+                }.build()
+                val req = Request.Builder()
+                    .url(resolvedUrl)
+                    .header("Referer", initialUrl)
+                    .header("Origin", "https://$sourceDomain")
+                    .header("X-Requested-With", "XMLHttpRequest")
+                    .post(form)
+                    .build()
+                client.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) return@use null
+                    val body = res.body?.string().orEmpty()
+                    if (body.isBlank()) return@use null
+                    Jsoup.parse(body, initialUrl)
+                }
+            }.getOrNull()
+        } else {
+            (fetchHtml(resolvedUrl, allowWebViewFallback = allowCfWebView) as? FetchOutcome.Success)?.document
+        }
+
+        if (docResult == null) return emptyList()
+        return htmlParser.parseCommentsFromHtml(
+            doc = docResult,
+            pageUrl = initialUrl,
+            mediaTitle = mediaTitle,
+            episodeLabel = episodeLabel,
+            sourceName = sourceName,
+            sourceDomain = sourceDomain,
+            sourceGroup = sourceGroup,
+            siteId = siteId,
+            ruleOverride = rule
+        )
+    }
+
+    private suspend fun extractCommentsFromContentPage(
+        initialDoc: org.jsoup.nodes.Document,
+        initialUrl: String,
+        mediaTitle: String,
+        episodeLabel: String,
+        sourceName: String,
+        sourceDomain: String,
+        sourceGroup: String,
+        siteId: String = "",
+        rule: SiteConfigSpec? = null,
+        allowCfWebView: Boolean = true,
+        allowJsRenderWebView: Boolean = true,
+        jsRenderBudget: AtomicInteger? = null
+    ): List<AggregatedCommentEntity> {
+        if (rule?.fetchMode == SiteFetchModes.DISQUS) {
+            val disqusFirst = fetchDisqusCommentsForDoc(
+                doc = initialDoc,
+                pageUrl = initialUrl,
+                mediaTitle = mediaTitle,
+                episodeLabel = episodeLabel,
+                sourceName = sourceName,
+                sourceDomain = sourceDomain,
+                sourceGroup = sourceGroup
+            )
+            if (disqusFirst.isNotEmpty()) {
+                logDebug("$sourceDomain: Disqus rule hit ${disqusFirst.size} comments on $initialUrl")
+                return disqusFirst
+            }
+        }
+
+        val direct = collectCommentsWithPagination(
+            initialDoc = initialDoc,
+            initialUrl = initialUrl,
+            mediaTitle = mediaTitle,
+            episodeLabel = episodeLabel,
+            sourceName = sourceName,
+            sourceDomain = sourceDomain,
+            sourceGroup = sourceGroup,
+            siteId = siteId,
+            rule = rule,
+            maxAdditionalPages = 3,
+            allowWebViewFallback = allowCfWebView
+        )
+        if (direct.isNotEmpty()) return direct
+
+        if (rule != null &&
+            (rule.fetchMode == SiteFetchModes.AJAX_GET ||
+                rule.fetchMode == SiteFetchModes.AJAX_POST ||
+                rule.ajaxUrlTemplate.isNotBlank())
+        ) {
+            val ruleAjax = fetchRuleAjaxComments(
+                initialDoc = initialDoc,
+                initialUrl = initialUrl,
+                mediaTitle = mediaTitle,
+                episodeLabel = episodeLabel,
+                sourceName = sourceName,
+                sourceDomain = sourceDomain,
+                sourceGroup = sourceGroup,
+                siteId = siteId,
+                rule = rule,
+                allowCfWebView = allowCfWebView
+            )
+            if (ruleAjax.isNotEmpty()) {
+                logDebug("$sourceDomain: Rule AJAX hit ${ruleAjax.size} comments")
+                return ruleAjax
+            }
+        }
+
+        val wpPostId = CommentHtmlParser.extractWordPressPostId(initialDoc)
+        if (wpPostId != null) {
+            val wpComments = portalScrapers.fetchWordPressCommentsByPostId(
+                cleanDomain = sourceDomain,
+                postId = wpPostId,
+                postLink = initialUrl,
+                sourceName = sourceName,
+                sourceGroup = sourceGroup,
+                mediaTitle = mediaTitle,
+                episodeLabel = episodeLabel
+            )
+            if (wpComments.isNotEmpty()) {
+                logDebug("$sourceDomain: WP post-ID $wpPostId hit ${wpComments.size} comments")
+                return wpComments
+            }
+        }
+
+        val disqusComments = fetchDisqusCommentsForDoc(
+            doc = initialDoc,
+            pageUrl = initialUrl,
+            mediaTitle = mediaTitle,
+            episodeLabel = episodeLabel,
+            sourceName = sourceName,
+            sourceDomain = sourceDomain,
+            sourceGroup = sourceGroup
+        )
+        if (disqusComments.isNotEmpty()) {
+            logDebug("$sourceDomain: Disqus hit ${disqusComments.size} comments on $initialUrl")
+            return disqusComments
+        }
+
+        val ajaxCommentUrl = initialDoc
+            .selectFirst("[data-comments-url], [data-comment-url], [data-url*=comment], [data-url*=yorum]")
+            ?.let { el ->
+                el.attr("data-comments-url").ifBlank { el.attr("data-comment-url") }.ifBlank { el.attr("data-url") }
+            }
+            ?.trim()
+            .orEmpty()
+        if (ajaxCommentUrl.isNotBlank()) {
+            val resolvedAjax = runCatching {
+                if (ajaxCommentUrl.startsWith("http")) ajaxCommentUrl
+                else java.net.URI(initialUrl).resolve(ajaxCommentUrl).toString()
+            }.getOrNull()
+            if (!resolvedAjax.isNullOrBlank()) {
+                val ajaxFetch = fetchHtml(resolvedAjax, allowWebViewFallback = allowCfWebView)
+                if (ajaxFetch is FetchOutcome.Success) {
+                    val ajaxComments = htmlParser.parseCommentsFromHtml(
+                        doc = ajaxFetch.document,
+                        pageUrl = initialUrl,
+                        mediaTitle = mediaTitle,
+                        episodeLabel = episodeLabel,
+                        sourceName = sourceName,
+                        sourceDomain = sourceDomain,
+                        sourceGroup = sourceGroup,
+                        siteId = siteId,
+                        ruleOverride = rule
+                    )
+                    if (ajaxComments.isNotEmpty()) return ajaxComments
+                }
+            }
+        }
+
+        if (allowJsRenderWebView &&
+            WebViewHtmlFetcher.isAvailable() &&
+            (jsRenderBudget == null || jsRenderBudget.getAndDecrement() > 0)
+        ) {
+            val wvResult = WebViewHtmlFetcher.fetchHtml(
+                url = initialUrl,
+                timeoutMs = 8_500L,
+                fastBailOnTurnstileMs = 2_400L,
+                scrollForComments = true,
+                clickSelector = rule?.clickBeforeParseSelector.orEmpty()
+            )
+            if (wvResult is WebViewFetchResult.Success) {
+                val renderedDoc = Jsoup.parse(wvResult.html, wvResult.finalUrl)
+                val renderedComments = htmlParser.parseCommentsFromHtml(
+                    doc = renderedDoc,
+                    pageUrl = wvResult.finalUrl,
+                    mediaTitle = mediaTitle,
+                    episodeLabel = episodeLabel,
+                    sourceName = sourceName,
+                    sourceDomain = sourceDomain,
+                    sourceGroup = sourceGroup,
+                    siteId = siteId,
+                    ruleOverride = rule
+                )
+                if (renderedComments.isNotEmpty()) {
+                    logDebug("$sourceDomain: Scrolled WebView hit ${renderedComments.size} comments on ${wvResult.finalUrl}")
+                    return renderedComments
+                }
+                val renderedDisqus = fetchDisqusCommentsForDoc(
+                    doc = renderedDoc,
+                    pageUrl = wvResult.finalUrl,
+                    mediaTitle = mediaTitle,
+                    episodeLabel = episodeLabel,
+                    sourceName = sourceName,
+                    sourceDomain = sourceDomain,
+                    sourceGroup = sourceGroup
+                )
+                if (renderedDisqus.isNotEmpty()) return renderedDisqus
+            }
+        }
+
+        return emptyList()
+    }
+
+    private fun hasJsRenderedListingCues(doc: org.jsoup.nodes.Document): Boolean {
+        val anchorCount = doc.select("a[href]").size
+        if (anchorCount < 6) return true
+        val htmlLower = doc.html().take(20_000).lowercase()
+        return htmlLower.contains("__next_data__") ||
+            htmlLower.contains("__nuxt") ||
+            htmlLower.contains("livewire") ||
+            htmlLower.contains("x-data=") ||
+            htmlLower.contains("ajax/search") ||
+            htmlLower.contains("searchcontent")
+    }
+
+    private suspend fun tryEpisodeCommentsFallback(
+        seriesDoc: org.jsoup.nodes.Document,
+        seriesUrl: String,
+        target: ScrapingTargetEntity,
+        cleanDomain: String,
+        displayTitle: String,
+        allowCfWebView: Boolean,
+        jsRenderBudget: AtomicInteger? = null,
+        rule: SiteConfigSpec? = null
+    ): SingleTargetOutcome? {
+        if (target.sourceGroup != SourceGroups.STREAMING) return null
+        val candidates = ScraperUtils.findEpisodeCandidates(seriesDoc, seriesUrl, maxCount = 2)
+        for ((epUrl, epTag) in candidates) {
+            when (val epFetch = fetchHtml(epUrl, allowWebViewFallback = allowCfWebView)) {
+                is FetchOutcome.Success -> {
+                    val host = runCatching { java.net.URI(epFetch.finalUrl).host ?: cleanDomain }.getOrDefault(cleanDomain)
+                    val epComments = extractCommentsFromContentPage(
+                        initialDoc = epFetch.document,
+                        initialUrl = epFetch.finalUrl,
+                        mediaTitle = displayTitle,
+                        episodeLabel = epTag,
+                        sourceName = target.name,
+                        sourceDomain = host,
+                        sourceGroup = target.sourceGroup,
+                        siteId = target.id,
+                        rule = rule,
+                        allowCfWebView = allowCfWebView,
+                        allowJsRenderWebView = true,
+                        jsRenderBudget = jsRenderBudget
+                    )
+                    if (epComments.isNotEmpty()) {
+                        logDebug("${target.id}: Episode fallback ($epTag) hit ${epComments.size} comments on ${epFetch.finalUrl}")
+                        return SingleTargetOutcome(comments = epComments, resolvedDomain = host)
+                    }
+                }
+                else -> continue
+            }
+        }
+        return null
+    }
+
+    private data class DomainAttemptOutcome(
+        val outcome: SingleTargetOutcome? = null,
+        val responded: Boolean = false,
+        val cfTask: CloudflareChallengeTask? = null,
+        val lastError: String? = null
+    )
+
+    private suspend fun resolveContentFromListingDoc(
+        listingDoc: org.jsoup.nodes.Document,
+        listingFinalUrl: String,
+        target: ScrapingTargetEntity,
+        cleanDomain: String,
+        displayTitle: String,
+        matchTitles: List<String>,
+        episodeLabel: String,
+        allowWebViewFallback: Boolean,
+        jsRenderBudget: AtomicInteger? = null,
+        visitedContentUrls: MutableSet<String>? = null,
+        rule: SiteConfigSpec? = null
+    ): Pair<SingleTargetOutcome?, String?> {
+        var matchedUrl = ScraperUtils.findBestContentLink(
+            doc = listingDoc,
+            targetId = target.id,
+            allowedHost = cleanDomain,
+            titles = matchTitles,
+            episodeLabel = episodeLabel,
+            preferredResultSelector = rule?.resultLinkSelector.orEmpty()
+        )
+        if (matchedUrl == null &&
+            WebViewHtmlFetcher.isAvailable() &&
+            hasJsRenderedListingCues(listingDoc) &&
+            (jsRenderBudget == null || jsRenderBudget.getAndDecrement() > 0)
+        ) {
+            val wvListing = WebViewHtmlFetcher.fetchHtml(
+                url = listingFinalUrl,
+                timeoutMs = 6_800L,
+                fastBailOnTurnstileMs = 2_400L,
+                scrollForComments = false
+            )
+            if (wvListing is WebViewFetchResult.Success) {
+                val renderedDoc = Jsoup.parse(wvListing.html, wvListing.finalUrl)
+                matchedUrl = ScraperUtils.findBestContentLink(
+                    doc = renderedDoc,
+                    targetId = target.id,
+                    allowedHost = cleanDomain,
+                    titles = matchTitles,
+                    episodeLabel = episodeLabel,
+                    preferredResultSelector = rule?.resultLinkSelector.orEmpty()
+                )
+            }
+        }
+        if (matchedUrl == null) return null to "No matching title"
+        val matchedKey = ScraperUtils.normalizeUrlKey(matchedUrl)
+        if (visitedContentUrls != null && matchedKey in visitedContentUrls) {
+            return null to "0 comments on page"
+        }
+
+        val targetPage = if (matchedUrl != listingFinalUrl) {
+            when (val pageFetch = fetchHtml(matchedUrl, allowWebViewFallback = allowWebViewFallback)) {
+                is FetchOutcome.CloudflareRequired -> {
+                    return SingleTargetOutcome(
+                        cfTask = CloudflareChallengeTask(
+                            targetId = target.id,
+                            targetName = target.name,
+                            domain = cleanDomain,
+                            challengeUrl = pageFetch.url,
+                            sourceGroup = target.sourceGroup
+                        ),
+                        resolvedDomain = cleanDomain
+                    ) to null
+                }
+                is FetchOutcome.Success -> pageFetch
+                is FetchOutcome.Failure -> return null to pageFetch.reason
+            }
+        } else {
+            FetchOutcome.Success(listingDoc, listingFinalUrl)
+        }
+
+        val finalPage = if (episodeLabel.isNotBlank() && !ScraperUtils.urlMatchesEpisode(targetPage.finalUrl, episodeLabel)) {
+            val epUrl = ScraperUtils.findEpisodeLink(
+                doc = targetPage.document,
+                episodeLabel = episodeLabel,
+                preferredEpisodeSelector = rule?.episodeLinkSelector.orEmpty()
+            )
+            if (epUrl != null && epUrl != targetPage.finalUrl) {
+                when (val epFetch = fetchHtml(epUrl, allowWebViewFallback = allowWebViewFallback)) {
+                    is FetchOutcome.Success -> epFetch
+                    is FetchOutcome.CloudflareRequired -> {
+                        return SingleTargetOutcome(
+                            cfTask = CloudflareChallengeTask(
+                                targetId = target.id,
+                                targetName = target.name,
+                                domain = cleanDomain,
+                                challengeUrl = epFetch.url,
+                                sourceGroup = target.sourceGroup
+                            ),
+                            resolvedDomain = cleanDomain
+                        ) to null
+                    }
+                    is FetchOutcome.Failure -> targetPage
+                }
+            } else targetPage
+        } else targetPage
+
+        val finalUrlKey = ScraperUtils.normalizeUrlKey(finalPage.finalUrl)
+        if (visitedContentUrls != null) {
+            val isNewFinal = visitedContentUrls.add(finalUrlKey)
+            visitedContentUrls.add(matchedKey)
+            if (!isNewFinal) {
+                return null to "0 comments on page"
+            }
+        }
+
+        val finalHost = runCatching { java.net.URI(finalPage.finalUrl).host ?: cleanDomain }
+            .getOrDefault(cleanDomain)
+        val comments = extractCommentsFromContentPage(
+            initialDoc = finalPage.document,
+            initialUrl = finalPage.finalUrl,
+            mediaTitle = displayTitle,
+            episodeLabel = episodeLabel.ifBlank { "Genel" },
+            sourceName = target.name,
+            sourceDomain = finalHost,
+            sourceGroup = target.sourceGroup,
+            siteId = target.id,
+            rule = rule,
+            allowCfWebView = allowWebViewFallback,
+            allowJsRenderWebView = true,
+            jsRenderBudget = jsRenderBudget
+        )
+        if (comments.isNotEmpty()) {
+            logDebug("${target.id}: Parsed ${comments.size} comments from ${finalPage.finalUrl}")
+            return SingleTargetOutcome(comments = comments, resolvedDomain = finalHost) to null
+        }
+
+        if (episodeLabel.isBlank()) {
+            val epFallback = tryEpisodeCommentsFallback(
+                seriesDoc = finalPage.document,
+                seriesUrl = finalPage.finalUrl,
+                target = target,
+                cleanDomain = finalHost,
+                displayTitle = displayTitle,
+                allowCfWebView = allowWebViewFallback,
+                jsRenderBudget = jsRenderBudget,
+                rule = rule
+            )
+            if (epFallback != null) return epFallback to null
+        }
+
+        logDebug("${target.id}: 0 comments parsed on ${finalPage.finalUrl}")
+        return null to "0 comments on page"
+    }
+
+    private suspend fun scrapeSingleDomain(
+        target: ScrapingTargetEntity,
+        cleanDomain: String,
+        displayTitle: String,
+        episodeLabel: String,
+        queriesToTry: List<String>,
+        matchTitles: List<String>,
+        slugsToTry: List<String>,
+        fallbackSearchTemplates: List<String>,
+        wpEditorialIds: Set<String>,
+        allowWebViewFallback: Boolean,
+        jsRenderBudget: AtomicInteger? = null,
+        rule: SiteConfigSpec? = null
+    ): DomainAttemptOutcome {
+        if (target.id in wpEditorialIds || rule?.fetchMode == SiteFetchModes.WP_REST) {
+            for (q in queriesToTry) {
+                val wpComments = portalScrapers.fetchWordPressJsonComments(
+                    cleanDomain = cleanDomain,
+                    sourceName = target.name,
+                    sourceGroup = target.sourceGroup,
+                    title = q,
+                    episodeLabel = episodeLabel
+                )
+                if (wpComments.isNotEmpty()) {
+                    logDebug("${target.id}: WP-JSON hit ${wpComments.size} on $cleanDomain")
+                    return DomainAttemptOutcome(
+                        outcome = SingleTargetOutcome(
+                            comments = wpComments.map { it.copy(mediaTitle = displayTitle) },
+                            resolvedDomain = cleanDomain
+                        ),
+                        responded = true
+                    )
+                }
+            }
+        }
+
+        var anySuccessOnDomain = false
+        var anyHttpResponseOnDomain = false
+        var domainNetworkFailed = false
+        var wpProbedForDomain = target.id in wpEditorialIds || rule?.fetchMode == SiteFetchModes.WP_REST
+        var lastError: String? = null
+        val testedUrls = HashSet<String>()
+        val visitedContentUrls = HashSet<String>()
+        val triedTemplates = LinkedHashSet<String>()
+
+        fun updateDomainError(newError: String?, isFromSuccessPage: Boolean) {
+            if (newError.isNullOrBlank()) return
+            if (isFromSuccessPage || !anySuccessOnDomain) {
+                lastError = newError
+            }
+        }
+
+        // 0. Declarative POST search rule (when configured in /sites/configs/<id>.json)
+        if (rule != null && rule.searchMethod.equals("POST", ignoreCase = true)) {
+            val actionUrl = ScraperUtils.buildSearchUrl(cleanDomain, rule.searchPathTemplate, queriesToTry.first())
+            val paramName = rule.searchFormParam.ifBlank { "s" }
+            val postSearchDoc = runCatching {
+                val formBody = FormBody.Builder()
+                    .add(paramName, queriesToTry.first())
+                    .build()
+                val postReq = Request.Builder()
+                    .url(actionUrl)
+                    .header("Referer", "https://$cleanDomain/")
+                    .header("Origin", "https://$cleanDomain")
+                    .post(formBody)
+                    .build()
+                client.newCall(postReq).execute().use { res ->
+                    if (!res.isSuccessful) return@use null
+                    val body = res.body?.string().orEmpty()
+                    if (body.isBlank()) return@use null
+                    Jsoup.parse(body, res.request.url.toString()) to res.request.url.toString()
+                }
+            }.getOrNull()
+            if (postSearchDoc != null) {
+                anyHttpResponseOnDomain = true
+                anySuccessOnDomain = true
+                val (postOutcome, postErr) = resolveContentFromListingDoc(
+                    listingDoc = postSearchDoc.first,
+                    listingFinalUrl = postSearchDoc.second,
+                    target = target,
+                    cleanDomain = cleanDomain,
+                    displayTitle = displayTitle,
+                    matchTitles = matchTitles,
+                    episodeLabel = episodeLabel,
+                    allowWebViewFallback = allowWebViewFallback,
+                    jsRenderBudget = jsRenderBudget,
+                    visitedContentUrls = visitedContentUrls,
+                    rule = rule
+                )
+                if (postOutcome != null) {
+                    return DomainAttemptOutcome(outcome = postOutcome, responded = true)
+                }
+                updateDomainError(postErr, isFromSuccessPage = true)
+            }
+        }
+
+        // 1. Try search templates (with path-safe encoding + dynamic template fallback)
+        outer@ for (queryText in queriesToTry) {
+            for (template in fallbackSearchTemplates.take(5)) {
+                triedTemplates.add(template)
+                val searchUrl = ScraperUtils.buildSearchUrl(cleanDomain, template, queryText)
+                if (!testedUrls.add(ScraperUtils.normalizeUrlKey(searchUrl))) continue
+
+                when (val searchFetch = fetchHtml(searchUrl, allowWebViewFallback = allowWebViewFallback)) {
+                    is FetchOutcome.CloudflareRequired -> {
+                        logDebug("${target.id}: CF required at $searchUrl")
+                        return DomainAttemptOutcome(
+                            responded = true,
+                            cfTask = CloudflareChallengeTask(
+                                targetId = target.id,
+                                targetName = target.name,
+                                domain = cleanDomain,
+                                challengeUrl = searchFetch.url,
+                                sourceGroup = target.sourceGroup
+                            )
+                        )
+                    }
+                    is FetchOutcome.Failure -> {
+                        logDebug("${target.id}: Search failed $searchUrl -> ${searchFetch.reason}")
+                        if (searchFetch.reason.startsWith("HTTP 404") ||
+                            searchFetch.reason.startsWith("HTTP 405") ||
+                            searchFetch.reason.startsWith("HTTP 400")
+                        ) {
+                            anyHttpResponseOnDomain = true
+                            if (!anySuccessOnDomain) lastError = searchFetch.reason
+                            continue
+                        } else {
+                            domainNetworkFailed = true
+                            lastError = searchFetch.reason
+                            break@outer
+                        }
+                    }
+                    is FetchOutcome.Success -> {
+                        anyHttpResponseOnDomain = true
+                        anySuccessOnDomain = true
+
+                        if (!wpProbedForDomain && CommentHtmlParser.hasWordPressSignals(searchFetch.document)) {
+                            wpProbedForDomain = true
+                            val wpComments = portalScrapers.fetchWordPressJsonComments(
+                                cleanDomain, target.name, target.sourceGroup, queryText, episodeLabel
+                            )
+                            if (wpComments.isNotEmpty()) {
+                                logDebug("${target.id}: detected WP-JSON hit ${wpComments.size} on $cleanDomain")
+                                return DomainAttemptOutcome(
+                                    outcome = SingleTargetOutcome(
+                                        comments = wpComments.map { it.copy(mediaTitle = displayTitle) },
+                                        resolvedDomain = cleanDomain
+                                    ),
+                                    responded = true
+                                )
+                            }
+                        }
+
+                        val (resolvedOutcome, resolutionErr) = resolveContentFromListingDoc(
+                            listingDoc = searchFetch.document,
+                            listingFinalUrl = searchFetch.finalUrl,
+                            target = target,
+                            cleanDomain = cleanDomain,
+                            displayTitle = displayTitle,
+                            matchTitles = matchTitles,
+                            episodeLabel = episodeLabel,
+                            allowWebViewFallback = allowWebViewFallback,
+                            jsRenderBudget = jsRenderBudget,
+                            visitedContentUrls = visitedContentUrls,
+                            rule = rule
+                        )
+                        if (resolvedOutcome != null) {
+                            return DomainAttemptOutcome(outcome = resolvedOutcome, responded = true)
+                        }
+                        updateDomainError(resolutionErr, isFromSuccessPage = true)
+                        if (resolutionErr == "0 comments on page") break@outer
+                    }
+                }
+            }
+        }
+
+        // 2. Live homepage inspection fallback when search paths returned 404 or no match
+        if (!domainNetworkFailed && target.sourceGroup == SourceGroups.STREAMING) {
+            val homeUrl = "https://$cleanDomain/"
+            if (testedUrls.add(ScraperUtils.normalizeUrlKey(homeUrl))) {
+                when (val homeFetch = fetchHtml(homeUrl, allowWebViewFallback = allowWebViewFallback)) {
+                    is FetchOutcome.CloudflareRequired -> {
+                        return DomainAttemptOutcome(
+                            responded = true,
+                            cfTask = CloudflareChallengeTask(
+                                targetId = target.id,
+                                targetName = target.name,
+                                domain = cleanDomain,
+                                challengeUrl = homeFetch.url,
+                                sourceGroup = target.sourceGroup
+                            )
+                        )
+                    }
+                    is FetchOutcome.Success -> {
+                        anyHttpResponseOnDomain = true
+                        anySuccessOnDomain = true
+                        if (lastError == null || lastError!!.startsWith("HTTP 40")) {
+                            lastError = "No matching title"
+                        }
+
+                        if (!wpProbedForDomain && CommentHtmlParser.hasWordPressSignals(homeFetch.document)) {
+                            wpProbedForDomain = true
+                            val wpComments = portalScrapers.fetchWordPressJsonComments(
+                                cleanDomain, target.name, target.sourceGroup, queriesToTry.first(), episodeLabel
+                            )
+                            if (wpComments.isNotEmpty()) {
+                                return DomainAttemptOutcome(
+                                    outcome = SingleTargetOutcome(
+                                        comments = wpComments.map { it.copy(mediaTitle = displayTitle) },
+                                        resolvedDomain = cleanDomain
+                                    ),
+                                    responded = true
+                                )
+                            }
+                        }
+
+                        val (homeMatched, homeErr) = resolveContentFromListingDoc(
+                            listingDoc = homeFetch.document,
+                            listingFinalUrl = homeFetch.finalUrl,
+                            target = target,
+                            cleanDomain = cleanDomain,
+                            displayTitle = displayTitle,
+                            matchTitles = matchTitles,
+                            episodeLabel = episodeLabel,
+                            allowWebViewFallback = allowWebViewFallback,
+                            jsRenderBudget = jsRenderBudget,
+                            visitedContentUrls = visitedContentUrls,
+                            rule = rule
+                        )
+                        if (homeMatched != null) {
+                            return DomainAttemptOutcome(outcome = homeMatched, responded = true)
+                        }
+                        if (homeErr == "0 comments on page") lastError = homeErr
+
+                        val postForm = SiteDiscoveryScanner.inferPostSearchForm(
+                            doc = homeFetch.document,
+                            baseUrl = homeFetch.finalUrl
+                        )
+                        if (postForm != null) {
+                            val postOutcome = runCatching {
+                                val formBody = FormBody.Builder()
+                                    .add(postForm.queryParam, queriesToTry.first())
+                                    .build()
+                                val postReq = Request.Builder()
+                                    .url(postForm.actionUrl)
+                                    .header("Referer", homeFetch.finalUrl)
+                                    .header("Origin", "https://$cleanDomain")
+                                    .post(formBody)
+                                    .build()
+                                client.newCall(postReq).execute().use { res ->
+                                    if (!res.isSuccessful) return@use null
+                                    val body = res.body?.string().orEmpty()
+                                    if (body.isBlank()) return@use null
+                                    Jsoup.parse(body, res.request.url.toString()) to res.request.url.toString()
+                                }
+                            }.getOrNull()
+                            if (postOutcome != null) {
+                                val (postMatched, postErr) = resolveContentFromListingDoc(
+                                    listingDoc = postOutcome.first,
+                                    listingFinalUrl = postOutcome.second,
+                                    target = target,
+                                    cleanDomain = cleanDomain,
+                                    displayTitle = displayTitle,
+                                    matchTitles = matchTitles,
+                                    episodeLabel = episodeLabel,
+                                    allowWebViewFallback = allowWebViewFallback,
+                                    jsRenderBudget = jsRenderBudget,
+                                    visitedContentUrls = visitedContentUrls,
+                                    rule = rule
+                                )
+                                if (postMatched != null) {
+                                    return DomainAttemptOutcome(outcome = postMatched, responded = true)
+                                }
+                                if (postErr == "0 comments on page") lastError = postErr
+                            }
+                        }
+
+                        val inferredTemplate = SiteDiscoveryScanner.inferSearchPathTemplate(
+                            doc = homeFetch.document,
+                            rawHtml = homeFetch.document.outerHtml()
+                        )
+                        if (inferredTemplate !in triedTemplates) {
+                            val inferredUrl = ScraperUtils.buildSearchUrl(
+                                cleanDomain = cleanDomain,
+                                template = inferredTemplate,
+                                queryText = queriesToTry.first()
+                            )
+                            if (testedUrls.add(ScraperUtils.normalizeUrlKey(inferredUrl))) {
+                                when (val inferredFetch = fetchHtml(inferredUrl, allowWebViewFallback = allowWebViewFallback)) {
+                                    is FetchOutcome.CloudflareRequired -> {
+                                        return DomainAttemptOutcome(
+                                            responded = true,
+                                            cfTask = CloudflareChallengeTask(
+                                                targetId = target.id,
+                                                targetName = target.name,
+                                                domain = cleanDomain,
+                                                challengeUrl = inferredFetch.url,
+                                                sourceGroup = target.sourceGroup
+                                            )
+                                        )
+                                    }
+                                    is FetchOutcome.Success -> {
+                                        val (inferredOutcome, inferredErr) = resolveContentFromListingDoc(
+                                            listingDoc = inferredFetch.document,
+                                            listingFinalUrl = inferredFetch.finalUrl,
+                                            target = target,
+                                            cleanDomain = cleanDomain,
+                                            displayTitle = displayTitle,
+                                            matchTitles = matchTitles,
+                                            episodeLabel = episodeLabel,
+                                            allowWebViewFallback = allowWebViewFallback,
+                                            jsRenderBudget = jsRenderBudget,
+                                            visitedContentUrls = visitedContentUrls,
+                                            rule = rule
+                                        )
+                                        if (inferredOutcome != null) {
+                                            return DomainAttemptOutcome(outcome = inferredOutcome, responded = true)
+                                        }
+                                        updateDomainError(inferredErr, isFromSuccessPage = true)
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        }
+                    }
+                    is FetchOutcome.Failure -> {
+                        if (!anySuccessOnDomain && lastError == null) {
+                            lastError = homeFetch.reason
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Direct-slug fallback for Turkish streaming sites (e.g. /dizi/dexter, /film/inception-izle)
+        if (!domainNetworkFailed && target.sourceGroup == SourceGroups.STREAMING) {
+            val cats = target.categoriesCsv.lowercase()
+            val directPaths = buildList {
+                for (slug in slugsToTry.take(2)) {
+                    if (cats.contains("dizi") || cats.isBlank()) {
+                        add("/dizi/$slug")
+                        add("/dizi/$slug-izle")
+                        add("/diziler/$slug")
+                        add("/series/$slug")
+                    }
+                    if (cats.contains("film") || cats.isBlank()) {
+                        add("/film/$slug")
+                        add("/film/$slug-izle")
+                        add("/$slug-izle")
+                    }
+                    if (!cats.contains("dizi")) add("/dizi/$slug")
+                }
+            }.distinct().take(6)
+
+            for (path in directPaths) {
+                val directUrl = "https://$cleanDomain$path"
+                val directUrlKey = ScraperUtils.normalizeUrlKey(directUrl)
+                if (!testedUrls.add(directUrlKey)) continue
+                if (directUrlKey in visitedContentUrls) continue
+                when (val directFetch = fetchHtml(directUrl, allowWebViewFallback = allowWebViewFallback)) {
+                    is FetchOutcome.CloudflareRequired -> {
+                        return DomainAttemptOutcome(
+                            responded = true,
+                            cfTask = CloudflareChallengeTask(
+                                targetId = target.id,
+                                targetName = target.name,
+                                domain = cleanDomain,
+                                challengeUrl = directFetch.url,
+                                sourceGroup = target.sourceGroup
+                            )
+                        )
+                    }
+                    is FetchOutcome.Success -> {
+                        anyHttpResponseOnDomain = true
+                        anySuccessOnDomain = true
+                        val finalPath = runCatching { java.net.URI(directFetch.finalUrl).path.orEmpty().trimEnd('/') }
+                            .getOrDefault("")
+                        if (finalPath.isBlank() || finalPath == "/") {
+                            if (lastError == null || lastError!!.startsWith("HTTP 40")) {
+                                lastError = "No matching title"
+                            }
+                            continue
+                        }
+                        val finalPage = if (episodeLabel.isNotBlank() && !ScraperUtils.urlMatchesEpisode(directFetch.finalUrl, episodeLabel)) {
+                            val epUrl = ScraperUtils.findEpisodeLink(
+                                doc = directFetch.document,
+                                episodeLabel = episodeLabel,
+                                preferredEpisodeSelector = rule?.episodeLinkSelector.orEmpty()
+                            )
+                            if (epUrl != null && epUrl != directFetch.finalUrl) {
+                                (fetchHtml(epUrl, allowWebViewFallback = allowWebViewFallback) as? FetchOutcome.Success)
+                                    ?: directFetch
+                            } else directFetch
+                        } else directFetch
+                        if (!visitedContentUrls.add(ScraperUtils.normalizeUrlKey(finalPage.finalUrl))) {
+                            continue
+                        }
+                        val finalHost = runCatching { java.net.URI(finalPage.finalUrl).host ?: cleanDomain }
+                            .getOrDefault(cleanDomain)
+                        val comments = extractCommentsFromContentPage(
+                            initialDoc = finalPage.document,
+                            initialUrl = finalPage.finalUrl,
+                            mediaTitle = displayTitle,
+                            episodeLabel = episodeLabel.ifBlank { "Genel" },
+                            sourceName = target.name,
+                            sourceDomain = finalHost,
+                            sourceGroup = target.sourceGroup,
+                            siteId = target.id,
+                            rule = rule,
+                            allowCfWebView = allowWebViewFallback,
+                            allowJsRenderWebView = true,
+                            jsRenderBudget = jsRenderBudget
+                        )
+                        if (comments.isNotEmpty()) {
+                            logDebug("${target.id}: Direct-slug hit ${comments.size} on ${finalPage.finalUrl}")
+                            return DomainAttemptOutcome(
+                                outcome = SingleTargetOutcome(comments = comments, resolvedDomain = finalHost),
+                                responded = true
+                            )
+                        }
+                        if (episodeLabel.isBlank()) {
+                            val epFallback = tryEpisodeCommentsFallback(
+                                seriesDoc = finalPage.document,
+                                seriesUrl = finalPage.finalUrl,
+                                target = target,
+                                cleanDomain = finalHost,
+                                displayTitle = displayTitle,
+                                allowCfWebView = allowWebViewFallback,
+                                jsRenderBudget = jsRenderBudget,
+                                rule = rule
+                            )
+                            if (epFallback != null) {
+                                return DomainAttemptOutcome(outcome = epFallback, responded = true)
+                            }
+                        }
+                        lastError = "0 comments on page"
+                    }
+                    is FetchOutcome.Failure -> continue
+                }
+            }
+        }
+
+        return DomainAttemptOutcome(
+            responded = anyHttpResponseOnDomain,
+            lastError = lastError
+        )
+    }
+
+    private suspend fun scrapeSingleTarget(
         target: ScrapingTargetEntity,
         displayTitle: String,
         localized: LocalizedTitlePair,
         episodeLabel: String,
         traktClientId: String,
         tmdbApiKey: String,
-        imdbId: String?
+        imdbId: String?,
+        allowWebViewFallback: Boolean = true,
+        jsRenderBudget: AtomicInteger? = null
     ): SingleTargetOutcome {
         val globalQuery = localized.originalTitle.ifBlank { displayTitle }
         val turkishQuery = localized.turkishTitle.ifBlank { displayTitle }
@@ -407,14 +1412,25 @@ class CommentScraperEngine {
             .map { it.trim() }.filter { it.isNotBlank() }.distinctBy { it.lowercase() }
         val slugsToTry = queriesToTry.map(ScraperUtils::slugify).filter { it.length >= 2 }.distinct()
 
+        val rule = SiteConfigRegistry.getRule(target.id, target.activeDomain, target.name)
         val domainsToTry = buildList {
+            rule?.activeDomain?.takeIf { it.isNotBlank() }?.let { ruleDom ->
+                if (!ruleDom.equals(target.activeDomain, ignoreCase = true) &&
+                    target.status.equals("UNKNOWN", ignoreCase = true)
+                ) {
+                    add(ruleDom)
+                }
+            }
             add(target.activeDomain)
+            rule?.candidateDomains.orEmpty().forEach { cand ->
+                if (cand.isNotBlank() && !cand.equals(target.activeDomain, ignoreCase = true)) add(cand)
+            }
             target.candidateDomainsCsv.split(",")
                 .map { it.trim() }
                 .filter { it.isNotBlank() && it != target.activeDomain }
-                .take(2)
+                .take(4)
                 .forEach { add(it) }
-        }
+        }.distinctBy { it.lowercase() }
 
         val wpEditorialIds = setOf(
             "filmloverss", "kayiprihtim", "22dakika", "altyazi", "episodedergi",
@@ -422,269 +1438,150 @@ class CommentScraperEngine {
             "tvline", "flickeringmyth"
         )
 
-        val fallbackSearchTemplates = listOf(
+        val fallbackSearchTemplates = listOfNotNull(
+            rule?.searchPathTemplate?.takeIf { it.isNotBlank() },
             target.searchPathTemplate,
             "/?s={query}",
             "/arama?q={query}",
-            "/search?q={query}"
+            "/search?q={query}",
+            "/arama/{query}",
+            "/ara?q={query}"
         ).filter { it.isNotBlank() }.distinct()
 
         var lastError: String? = adapterError
         var firstCfTask: CloudflareChallengeTask? = null
         var anyDomainResponded = false
+        var workingResolvedDomain: String? = null
+        val visitedCleanHosts = HashSet<String>()
 
         for (rawDomain in domainsToTry) {
-            val cleanDomain = rawDomain.removePrefix("https://").removePrefix("http://").trimEnd('/')
+            val cleanDomain = DomainHealthChecker.cleanHost(rawDomain)
+            if (cleanDomain.isBlank() || !visitedCleanHosts.add(cleanDomain)) continue
+            val attempt = scrapeSingleDomain(
+                target = target,
+                cleanDomain = cleanDomain,
+                displayTitle = displayTitle,
+                episodeLabel = episodeLabel,
+                queriesToTry = queriesToTry,
+                matchTitles = matchTitles,
+                slugsToTry = slugsToTry,
+                fallbackSearchTemplates = fallbackSearchTemplates,
+                wpEditorialIds = wpEditorialIds,
+                allowWebViewFallback = allowWebViewFallback,
+                jsRenderBudget = jsRenderBudget,
+                rule = rule
+            )
+            attempt.outcome?.resolvedDomain?.let { resolved ->
+                DomainHealthChecker.cleanHost(resolved).takeIf { it.isNotBlank() }?.let { visitedCleanHosts.add(it) }
+            }
+            if (attempt.outcome != null) return attempt.outcome
+            if (attempt.cfTask != null) {
+                firstCfTask = attempt.cfTask
+                workingResolvedDomain = attempt.cfTask.domain
+                break
+            }
+            if (attempt.responded) {
+                anyDomainResponded = true
+                if (workingResolvedDomain == null) workingResolvedDomain = cleanDomain
+            }
+            if (!attempt.lastError.isNullOrBlank()) {
+                lastError = attempt.lastError
+            }
+        }
 
-            // Only probe WordPress REST API upfront for known WP editorial sites.
-            // Streaming sites get probed only AFTER HTML confirms WordPress signals.
-            if (target.id in wpEditorialIds) {
-                for (q in queriesToTry) {
-                    val wpComments = portalScrapers.fetchWordPressJsonComments(cleanDomain, target.name, target.sourceGroup, q, episodeLabel)
-                    if (wpComments.isNotEmpty()) {
-                        logDebug("${target.id}: WP-JSON hit ${wpComments.size} on $cleanDomain")
-                        return SingleTargetOutcome(
-                            comments = wpComments.map { it.copy(mediaTitle = displayTitle) },
-                            resolvedDomain = cleanDomain
-                        )
-                    }
+        // 4. Mirror auto-heal fallback when all known domains were unreachable/blocked
+        if (!anyDomainResponded && firstCfTask == null && DomainHealthChecker.isRotatableTarget(target, target.activeDomain)) {
+            val liveMirror = DomainHealthChecker.findLiveMirrorHost(
+                client = client,
+                target = target,
+                excludeHosts = visitedCleanHosts
+            )
+            if (!liveMirror.isNullOrBlank() && visitedCleanHosts.add(DomainHealthChecker.cleanHost(liveMirror))) {
+                logDebug("${target.id}: Found live mirror $liveMirror")
+                val attempt = scrapeSingleDomain(
+                    target = target,
+                    cleanDomain = liveMirror,
+                    displayTitle = displayTitle,
+                    episodeLabel = episodeLabel,
+                    queriesToTry = queriesToTry,
+                    matchTitles = matchTitles,
+                    slugsToTry = slugsToTry,
+                    fallbackSearchTemplates = fallbackSearchTemplates,
+                    wpEditorialIds = wpEditorialIds,
+                    allowWebViewFallback = allowWebViewFallback,
+                    jsRenderBudget = jsRenderBudget,
+                    rule = rule
+                )
+                if (attempt.outcome != null) {
+                    return attempt.outcome.copy(resolvedDomain = attempt.outcome.resolvedDomain ?: liveMirror)
+                }
+                if (attempt.cfTask != null) {
+                    return SingleTargetOutcome(cfTask = attempt.cfTask, resolvedDomain = liveMirror)
+                }
+                if (attempt.responded) {
+                    anyDomainResponded = true
+                    workingResolvedDomain = liveMirror
+                }
+                if (!attempt.lastError.isNullOrBlank()) {
+                    lastError = attempt.lastError
                 }
             }
-
-            var domainNetworkFailed = false
-            var wpProbedForDomain = target.id in wpEditorialIds
-            val testedUrls = HashSet<String>()
-
-            // 1. Try search templates (starting with configured template, falling back on 404/405)
-            outer@ for (queryText in queriesToTry) {
-                val encodedQuery = URLEncoder.encode(queryText, "UTF-8")
-                for (template in fallbackSearchTemplates.take(3)) {
-                    val searchUrl = "https://$cleanDomain${template.replace("{query}", encodedQuery)}"
-                    if (!testedUrls.add(searchUrl)) continue
-
-                    when (val searchFetch = fetchHtml(searchUrl)) {
-                        is FetchOutcome.CloudflareRequired -> {
-                            logDebug("${target.id}: CF required at $searchUrl")
-                            if (firstCfTask == null) {
-                                firstCfTask = CloudflareChallengeTask(
-                                    targetId = target.id,
-                                    targetName = target.name,
-                                    domain = cleanDomain,
-                                    challengeUrl = searchUrl,
-                                    sourceGroup = target.sourceGroup
-                                )
-                            }
-                            break@outer
-                        }
-                        is FetchOutcome.Failure -> {
-                            logDebug("${target.id}: Search failed $searchUrl -> ${searchFetch.reason}")
-                            lastError = searchFetch.reason
-                            if (searchFetch.reason.startsWith("HTTP 404") ||
-                                searchFetch.reason.startsWith("HTTP 405") ||
-                                searchFetch.reason.startsWith("HTTP 400")
-                            ) {
-                                // Wrong search path template on a live host — try alternate search path
-                                anyDomainResponded = true
-                                continue
-                            } else {
-                                // DNS / TLS / connection error on this domain — skip to next candidate domain
-                                domainNetworkFailed = true
-                                break@outer
-                            }
-                        }
-                        is FetchOutcome.Success -> {
-                            anyDomainResponded = true
-
-                            if (!wpProbedForDomain && CommentHtmlParser.hasWordPressSignals(searchFetch.document)) {
-                                wpProbedForDomain = true
-                                val wpComments = portalScrapers.fetchWordPressJsonComments(cleanDomain, target.name, target.sourceGroup, queryText, episodeLabel)
-                                if (wpComments.isNotEmpty()) {
-                                    logDebug("${target.id}: detected WP-JSON hit ${wpComments.size} on $cleanDomain")
-                                    return SingleTargetOutcome(
-                                        comments = wpComments.map { it.copy(mediaTitle = displayTitle) },
-                                        resolvedDomain = cleanDomain
-                                    )
-                                }
-                            }
-
-                            val matchedUrl = ScraperUtils.findBestContentLink(
-                                doc = searchFetch.document,
-                                targetId = target.id,
-                                allowedHost = cleanDomain,
-                                titles = matchTitles,
-                                episodeLabel = episodeLabel
-                            )
-                            if (matchedUrl == null) {
-                                logDebug("${target.id}: No matching content link on $searchUrl")
-                                if (lastError == null) lastError = "No matching title"
-                                continue
-                            }
-
-                            val targetPage = if (matchedUrl != searchFetch.finalUrl) {
-                                when (val pageFetch = fetchHtml(matchedUrl)) {
-                                    is FetchOutcome.CloudflareRequired -> {
-                                        return SingleTargetOutcome(
-                                            cfTask = CloudflareChallengeTask(
-                                                targetId = target.id,
-                                                targetName = target.name,
-                                                domain = cleanDomain,
-                                                challengeUrl = matchedUrl,
-                                                sourceGroup = target.sourceGroup
-                                            )
-                                        )
-                                    }
-                                    is FetchOutcome.Success -> pageFetch
-                                    is FetchOutcome.Failure -> {
-                                        lastError = pageFetch.reason
-                                        continue
-                                    }
-                                }
-                            } else {
-                                searchFetch
-                            }
-
-                            val finalPage = if (episodeLabel.isNotBlank() && !ScraperUtils.urlMatchesEpisode(targetPage.finalUrl, episodeLabel)) {
-                                val epUrl = ScraperUtils.findEpisodeLink(targetPage.document, episodeLabel)
-                                if (epUrl != null && epUrl != targetPage.finalUrl) {
-                                    when (val epFetch = fetchHtml(epUrl)) {
-                                        is FetchOutcome.Success -> epFetch
-                                        is FetchOutcome.CloudflareRequired -> {
-                                            return SingleTargetOutcome(
-                                                cfTask = CloudflareChallengeTask(
-                                                    targetId = target.id,
-                                                    targetName = target.name,
-                                                    domain = cleanDomain,
-                                                    challengeUrl = epUrl,
-                                                    sourceGroup = target.sourceGroup
-                                                )
-                                            )
-                                        }
-                                        is FetchOutcome.Failure -> targetPage
-                                    }
-                                } else targetPage
-                            } else targetPage
-
-                            val finalHost = runCatching { java.net.URI(finalPage.finalUrl).host ?: cleanDomain }
-                                .getOrDefault(cleanDomain)
-                            val comments = collectCommentsWithPagination(
-                                initialDoc = finalPage.document,
-                                initialUrl = finalPage.finalUrl,
-                                mediaTitle = displayTitle,
-                                episodeLabel = episodeLabel.ifBlank { "Genel" },
-                                sourceName = target.name,
-                                sourceDomain = finalHost,
-                                sourceGroup = target.sourceGroup,
-                                maxAdditionalPages = 3
-                            )
-                            if (comments.isNotEmpty()) {
-                                logDebug("${target.id}: Parsed ${comments.size} comments from ${finalPage.finalUrl}")
-                                return SingleTargetOutcome(comments = comments, resolvedDomain = finalHost)
-                            }
-                            logDebug("${target.id}: 0 comments parsed on ${finalPage.finalUrl}")
-                            lastError = "0 comments on page"
-                            break
-                        }
-                    }
-                }
-            }
-
-            if (firstCfTask != null) break
-
-            // 2. Direct-slug fallback for Turkish streaming sites (e.g. /dizi/dexter, /film/inception)
-            if (!domainNetworkFailed && target.sourceGroup == SourceGroups.STREAMING) {
-                val cats = target.categoriesCsv.lowercase()
-                val directPaths = buildList {
-                    for (slug in slugsToTry.take(2)) {
-                        if (cats.contains("dizi") || cats.isBlank()) {
-                            add("/dizi/$slug")
-                            add("/diziler/$slug")
-                            add("/series/$slug")
-                        }
-                        if (cats.contains("film") || cats.isBlank()) add("/film/$slug")
-                        if (!cats.contains("dizi")) add("/dizi/$slug")
-                    }
-                }.distinct().take(4)
-
-                for (path in directPaths) {
-                    val directUrl = "https://$cleanDomain$path"
-                    if (!testedUrls.add(directUrl)) continue
-                    when (val directFetch = fetchHtml(directUrl)) {
-                        is FetchOutcome.CloudflareRequired -> {
-                            firstCfTask = CloudflareChallengeTask(
-                                targetId = target.id,
-                                targetName = target.name,
-                                domain = cleanDomain,
-                                challengeUrl = directUrl,
-                                sourceGroup = target.sourceGroup
-                            )
-                            break
-                        }
-                        is FetchOutcome.Success -> {
-                            anyDomainResponded = true
-                            val finalPath = runCatching { java.net.URI(directFetch.finalUrl).path.orEmpty().trimEnd('/') }
-                                .getOrDefault("")
-                            if (finalPath.isBlank() || finalPath == "/") {
-                                continue
-                            }
-                            val finalPage = if (episodeLabel.isNotBlank() && !ScraperUtils.urlMatchesEpisode(directFetch.finalUrl, episodeLabel)) {
-                                val epUrl = ScraperUtils.findEpisodeLink(directFetch.document, episodeLabel)
-                                if (epUrl != null && epUrl != directFetch.finalUrl) {
-                                    (fetchHtml(epUrl) as? FetchOutcome.Success) ?: directFetch
-                                } else directFetch
-                            } else directFetch
-                            val finalHost = runCatching { java.net.URI(finalPage.finalUrl).host ?: cleanDomain }
-                                .getOrDefault(cleanDomain)
-                            val comments = collectCommentsWithPagination(
-                                initialDoc = finalPage.document,
-                                initialUrl = finalPage.finalUrl,
-                                mediaTitle = displayTitle,
-                                episodeLabel = episodeLabel.ifBlank { "Genel" },
-                                sourceName = target.name,
-                                sourceDomain = finalHost,
-                                sourceGroup = target.sourceGroup,
-                                maxAdditionalPages = 3
-                            )
-                            if (comments.isNotEmpty()) {
-                                logDebug("${target.id}: Direct-slug hit ${comments.size} on ${finalPage.finalUrl}")
-                                return SingleTargetOutcome(comments = comments, resolvedDomain = finalHost)
-                            }
-                            lastError = "0 comments on $path"
-                        }
-                        is FetchOutcome.Failure -> continue
-                    }
-                }
-            }
-
-            if (firstCfTask != null) break
         }
 
         return if (firstCfTask != null) {
-            SingleTargetOutcome(cfTask = firstCfTask)
+            SingleTargetOutcome(cfTask = firstCfTask, resolvedDomain = workingResolvedDomain)
         } else {
             val errorMsg = lastError ?: if (anyDomainResponded) "0 comments found" else "Unreachable"
-            SingleTargetOutcome(error = errorMsg)
+            SingleTargetOutcome(error = errorMsg, resolvedDomain = workingResolvedDomain)
         }
     }
 
-    private fun fetchHtml(url: String): FetchOutcome {
-        return try {
-            val request = Request.Builder().url(url).get().build()
+    private suspend fun fetchHtml(url: String, allowWebViewFallback: Boolean = true): FetchOutcome {
+        val safeUrl = if (url.startsWith("http://", ignoreCase = true)) {
+            "https://" + url.substring(7)
+        } else {
+            url
+        }
+        val okOutcome = try {
+            val request = Request.Builder().url(safeUrl).get().build()
             client.newCall(request).execute().use { response ->
                 val finalUrl = response.request.url.toString()
                 val body = response.body?.string().orEmpty()
-                if (CloudflareCookieStore.isSeizedOrErrorPage(finalUrl, body)) {
-                    FetchOutcome.Failure("Blocked/Seized")
-                } else if (CloudflareCookieStore.isCloudflareChallenge(response.code, response.headers, body)) {
-                    FetchOutcome.CloudflareRequired(finalUrl)
-                } else if (!response.isSuccessful) {
-                    FetchOutcome.Failure("HTTP ${response.code}")
-                } else {
-                    FetchOutcome.Success(Jsoup.parse(body, finalUrl), finalUrl)
+                when {
+                    CloudflareCookieStore.isSeizedOrErrorPage(finalUrl, body) ->
+                        FetchOutcome.Failure("Blocked/Seized")
+                    CloudflareCookieStore.isCloudflareChallenge(response.code, response.headers, body) ->
+                        FetchOutcome.CloudflareRequired(finalUrl)
+                    response.code == 403 && !safeUrl.contains(".json", ignoreCase = true) ->
+                        FetchOutcome.CloudflareRequired(finalUrl)
+                    !response.isSuccessful ->
+                        FetchOutcome.Failure("HTTP ${response.code}")
+                    else ->
+                        FetchOutcome.Success(Jsoup.parse(body, finalUrl), finalUrl)
                 }
             }
         } catch (e: Exception) {
             FetchOutcome.Failure(e.localizedMessage ?: "Network error")
         }
+
+        if (okOutcome is FetchOutcome.CloudflareRequired &&
+            allowWebViewFallback &&
+            WebViewHtmlFetcher.isAvailable()
+        ) {
+            when (val wv = WebViewHtmlFetcher.fetchHtml(okOutcome.url)) {
+                is WebViewFetchResult.Success -> {
+                    return FetchOutcome.Success(Jsoup.parse(wv.html, wv.finalUrl), wv.finalUrl)
+                }
+                is WebViewFetchResult.ChallengeRequired -> {
+                    return FetchOutcome.CloudflareRequired(wv.url)
+                }
+                is WebViewFetchResult.Failure -> {
+                    return FetchOutcome.Failure(wv.reason)
+                }
+                null -> Unit
+            }
+        }
+        return okOutcome
     }
 
     private fun resolveLocalizedTitles(inputTitle: String, imdbId: String?): LocalizedTitlePair {
@@ -803,10 +1700,30 @@ class CommentScraperEngine {
     }.getOrNull()
 
     companion object {
+        fun isTargetCompatibleWithMediaType(
+            target: ScrapingTargetEntity,
+            mediaType: String?
+        ): Boolean {
+            val normalizedType = mediaType?.trim()?.uppercase().orEmpty()
+            if (normalizedType.isBlank() || target.sourceGroup != SourceGroups.STREAMING) return true
+            val cats = target.categoriesCsv.lowercase()
+            if (cats.isBlank()) return true
+            val hasFilm = cats.contains("film")
+            val hasDizi = cats.contains("dizi")
+            return when (normalizedType) {
+                "MOVIE", "FILM" -> hasFilm || !hasDizi
+                "TV", "SERIES", "DIZI", "SHOW" -> hasDizi || !hasFilm
+                else -> true
+            }
+        }
+
         fun isSpoilerPlaceholderOnly(rawText: String): Boolean =
             CommentHtmlParser.isSpoilerPlaceholderOnly(rawText)
 
         fun isNoiseOrBoilerplateComment(rawText: String): Boolean =
             CommentHtmlParser.isNoiseOrBoilerplateComment(rawText)
+
+        fun commentFingerprint(comment: AggregatedCommentEntity): String =
+            ScraperUtils.commentFingerprint(comment)
     }
 }

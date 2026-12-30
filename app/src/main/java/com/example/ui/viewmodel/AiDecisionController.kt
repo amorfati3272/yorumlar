@@ -1,5 +1,6 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
 import android.util.Log
 import com.example.data.ai.CompareTitleInput
 import com.example.data.ai.MoodRecommendation
@@ -8,17 +9,25 @@ import com.example.data.ai.TitleComparisonResult
 import com.example.data.local.AggregatedCommentEntity
 import com.example.data.local.CommentDao
 import com.example.data.local.MediaItemEntity
+import com.example.data.local.MoodRecCache
 import com.example.data.local.SentimentSnapshotDao
 import com.example.data.local.SentimentSnapshotEntity
 import com.example.data.local.UserPreferences
 import com.example.data.network.DiscoverCatalog
+import com.example.data.network.MetadataApiService
 import com.example.i18n.AppLanguage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val AI_TAG = "AiDecisionController"
 
@@ -44,9 +53,11 @@ sealed interface CompareUiState {
 }
 
 internal class AiDecisionController(
+    private val appContext: Context,
     private val scope: CoroutineScope,
     private val commentDao: CommentDao,
     private val snapshotDao: SentimentSnapshotDao,
+    private val metadataApi: MetadataApiService,
     private val sentimentAnalyzer: SentimentAnalyzerService,
     private val preferences: StateFlow<UserPreferences>,
     private val allComments: StateFlow<List<AggregatedCommentEntity>>,
@@ -60,6 +71,13 @@ internal class AiDecisionController(
 
     private val _moodRecState = MutableStateFlow<MoodRecUiState>(MoodRecUiState.Idle)
     val moodRecState: StateFlow<MoodRecUiState> = _moodRecState.asStateFlow()
+
+    suspend fun preloadCachedMoodRec() {
+        val cached = withContext(Dispatchers.IO) { MoodRecCache.load(appContext) } ?: return
+        if (_moodRecState.value is MoodRecUiState.Idle) {
+            _moodRecState.value = MoodRecUiState.Success(cached.moodKey, cached.items)
+        }
+    }
 
     private val _compareState = MutableStateFlow<CompareUiState>(CompareUiState.Idle)
     val compareState: StateFlow<CompareUiState> = _compareState.asStateFlow()
@@ -151,23 +169,86 @@ internal class AiDecisionController(
         }
     }
 
-    fun recommendByMood(moodKey: String, moodPromptLabel: String) {
+    fun recommendByMood(
+        moodKey: String,
+        moodPromptLabel: String,
+        formatFilter: String = "ALL",
+        lengthFilter: String = "ANY",
+        excludeLibrary: Boolean = false,
+        customQuery: String = ""
+    ) {
         scope.launch {
             _moodRecState.value = MoodRecUiState.Loading(moodKey)
             try {
-                val lang = preferences.value.language
-                val catalogTitles = (
-                    mediaLibrary.value.map { it.title } +
-                        discoverCatalog.value.rows.flatMap { r -> r.items.map { it.title } }
-                    ).distinct()
-                val picks = sentimentAnalyzer.recommendByMood(
+                val prefs = preferences.value
+                val lang = prefs.language
+                val libraryTitlesLower = if (excludeLibrary) {
+                    mediaLibrary.value
+                        .flatMap { listOf(it.title, it.originalTitle) }
+                        .map { it.trim().lowercase() }
+                        .filter { it.isNotBlank() }
+                        .toSet()
+                } else {
+                    emptySet()
+                }
+                val knownItems = mediaLibrary.value + discoverCatalog.value.rows.flatMap { it.items }
+                val catalogTitles = knownItems.map { it.title }.distinct()
+                val rawPicks = sentimentAnalyzer.recommendByMood(
                     moodLabel = moodPromptLabel,
                     comments = allComments.value,
                     catalogTitles = catalogTitles,
-                    language = lang
+                    language = lang,
+                    formatFilter = formatFilter,
+                    lengthFilter = lengthFilter,
+                    excludeTitles = libraryTitlesLower,
+                    customQuery = customQuery
                 )
-                if (picks.isNotEmpty()) {
-                    _moodRecState.value = MoodRecUiState.Success(moodKey, picks)
+                if (rawPicks.isNotEmpty()) {
+                    val knownByTitle = HashMap<String, MediaItemEntity>().apply {
+                        knownItems.forEach { m ->
+                            val k1 = m.title.trim().lowercase()
+                            val k2 = m.originalTitle.trim().lowercase()
+                            if (k1.isNotBlank() && k1 !in this) put(k1, m)
+                            if (k2.isNotBlank() && k2 !in this) put(k2, m)
+                        }
+                    }
+                    val enrichedPicks = coroutineScope {
+                        rawPicks.map { rec ->
+                            async {
+                                val local = knownByTitle[rec.title.trim().lowercase()]
+                                val fetched = if (local != null && local.posterUrl.isNotBlank()) {
+                                    local
+                                } else {
+                                    withTimeoutOrNull(4500L) {
+                                        val results = metadataApi.searchMedia(
+                                            query = rec.title,
+                                            omdbApiKey = prefs.omdbApiKey,
+                                            preferTurkish = lang == AppLanguage.TR
+                                        )
+                                        results.firstOrNull {
+                                            it.mediaType.equals(rec.mediaType, ignoreCase = true)
+                                        } ?: results.firstOrNull()
+                                    } ?: local
+                                }
+                                if (fetched != null) {
+                                    rec.copy(
+                                        posterUrl = fetched.posterUrl.ifBlank { rec.posterUrl },
+                                        year = fetched.year.ifBlank { rec.year },
+                                        rating = fetched.rating ?: rec.rating,
+                                        imdbId = fetched.imdbId ?: rec.imdbId,
+                                        genresCsv = fetched.genresCsv.ifBlank { rec.genresCsv },
+                                        summary = fetched.summary.ifBlank { rec.summary }
+                                    )
+                                } else {
+                                    rec
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    _moodRecState.value = MoodRecUiState.Success(moodKey, enrichedPicks)
+                    withContext(Dispatchers.IO) {
+                        MoodRecCache.save(appContext, moodKey, enrichedPicks)
+                    }
                 } else {
                     _moodRecState.value = MoodRecUiState.Error(
                         moodKey,

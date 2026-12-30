@@ -64,6 +64,7 @@ import com.example.data.local.SourceGroups
 import com.example.data.network.CloudflareChallengeTask
 import com.example.data.network.EpisodeInfo
 import com.example.data.network.SeriesDetailData
+import com.example.data.network.SourceScanReport
 import com.example.i18n.LocalAppStrings
 import com.example.ui.components.CloudflarePendingStrip
 import com.example.ui.components.CommentCard
@@ -87,6 +88,8 @@ fun EpisodeDetailScreen(
     statusMessage: String?,
     aiState: AiAnalysisUiState,
     pendingCloudflareTasks: List<CloudflareChallengeTask>,
+    lastScanReports: List<SourceScanReport> = emptyList(),
+    isRepairingDomains: Boolean = false,
     onBack: () -> Unit,
     onSelectEpisode: (EpisodeInfo) -> Unit,
     onScanEpisodeComments: (title: String, episodeCode: String, imdbId: String?) -> Unit,
@@ -94,6 +97,8 @@ fun EpisodeDetailScreen(
     onToggleFavorite: (AggregatedCommentEntity) -> Unit,
     onTranslateComment: (AggregatedCommentEntity) -> Unit,
     onSolveCloudflareTask: (CloudflareChallengeTask) -> Unit,
+    onRepairFailingDomains: ((List<String>) -> Unit)? = null,
+    onVerifyAllCloudflareTasks: ((List<CloudflareChallengeTask>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -173,53 +178,13 @@ fun EpisodeDetailScreen(
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Black.copy(alpha = 0.55f),
-                                        Color.Black.copy(alpha = 0.25f),
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
-                                        MaterialTheme.colorScheme.background
-                                    )
+                                    0.0f to Color.Black.copy(alpha = 0.62f),
+                                    0.34f to Color.Black.copy(alpha = 0.32f),
+                                    0.62f to MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
+                                    0.90f to MaterialTheme.colorScheme.background
                                 )
                             )
                     )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                            .align(Alignment.TopStart),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier.testTag("episode_back_button")
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color.Black.copy(alpha = 0.55f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                    contentDescription = strings.backLabel,
-                                    tint = Color.White,
-                                    modifier = Modifier.padding(8.dp)
-                                )
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.secondary
-                        ) {
-                            Text(
-                                text = episode.code,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSecondary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-                        }
-                    }
 
                     Column(
                         modifier = Modifier
@@ -374,7 +339,9 @@ fun EpisodeDetailScreen(
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.secondary,
-                            contentColor = MaterialTheme.colorScheme.onSecondary
+                            contentColor = MaterialTheme.colorScheme.onSecondary,
+                            disabledContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            disabledContentColor = MaterialTheme.colorScheme.onSecondaryContainer
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -385,7 +352,7 @@ fun EpisodeDetailScreen(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(17.dp),
                                 strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onSecondary
+                                color = MaterialTheme.colorScheme.secondary
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(strings.scanningStatus, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -453,6 +420,19 @@ fun EpisodeDetailScreen(
                     CloudflarePendingStrip(
                         tasks = pendingCloudflareTasks,
                         onSolveTask = onSolveCloudflareTask,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        onVerifyAll = onVerifyAllCloudflareTasks
+                    )
+                }
+            }
+
+            if (lastScanReports.isNotEmpty()) {
+                item(key = "episode_scan_diagnostics") {
+                    com.example.ui.components.ScanDiagnosticsStrip(
+                        reports = lastScanReports,
+                        isTurkish = strings.navDiscover == "Keşfet",
+                        isRepairingDomains = isRepairingDomains,
+                        onRepairFailingDomains = onRepairFailingDomains,
                         modifier = Modifier.padding(horizontal = 16.dp)
                     )
                 }
@@ -478,7 +458,12 @@ fun EpisodeDetailScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp)
+                                ) {
                                     Icon(
                                         Icons.Outlined.AutoAwesome,
                                         contentDescription = null,
@@ -488,14 +473,24 @@ fun EpisodeDetailScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = strings.aiConsensusTitle,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Text(
-                                    text = "${posCount}+ • ${neuCount}~ • ${negCount}-",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                ) {
+                                    Text(
+                                        text = "${posCount}+ • ${neuCount}~ • ${negCount}-",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
                             }
 
                             Row(
@@ -627,6 +622,46 @@ fun EpisodeDetailScreen(
                         )
                     }
                 }
+            }
+        }
+
+        // Pinned Top Navigation Row (stays visible while scrolling)
+        Row(
+            modifier = Modifier
+                .widthIn(max = 800.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .align(Alignment.TopCenter),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.testTag("episode_back_button")
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.65f)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = strings.backLabel,
+                        tint = Color.White,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.secondary
+            ) {
+                Text(
+                    text = episode.code,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSecondary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
             }
         }
     }
